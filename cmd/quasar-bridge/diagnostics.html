@@ -9,6 +9,7 @@
   <script src="theme.js"></script>
   <script src="routing.js" defer></script>
   <script src="account.js" defer></script>
+  <script src="fork.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
       <a href="#routing" class="nav-link"><span aria-hidden="true">⑂</span> Маршрутизация</a>
       <a href="#account" class="nav-link"><span aria-hidden="true">◎</span> ChatGPT</a>
       <a href="#settings" class="nav-link"><span aria-hidden="true">≡</span> Настройки <span id="nav-dirty" class="nav-count" hidden></span></a>
+      <a href="#fork" class="nav-link"><span aria-hidden="true">✦</span> Форк</a>
       <a href="#query" class="nav-link"><span aria-hidden="true">↗</span> Чат</a>
       <a href="#airplay" class="nav-link"><span aria-hidden="true">♫</span> AirPlay</a>
       <a href="#history" class="nav-link"><span aria-hidden="true">◷</span> История</a>
@@ -125,6 +127,15 @@
       <form id="settings-form" novalidate><div id="settings-fields"></div><div class="save-bar"><div><strong id="dirty-summary">Нет несохранённых изменений</strong><span id="pending-summary" class="muted small"></span></div><div class="actions"><button id="discard-config" type="button" class="quiet" disabled>Отменить правки</button><button id="save-config" type="submit" class="primary" disabled>Сохранить в файл</button></div></div></form>
       <section class="apply-section" aria-labelledby="apply-title"><div><h3 id="apply-title">Применение настроек</h3><p id="apply-help" class="muted">После сохранения здесь появится способ применения.</p></div><div class="actions"><button id="reload-config" type="button" disabled>Применить без перезапуска</button><button id="restart-config" type="button" disabled>Перезапустить Bridge…</button></div></section>
       <div id="restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и AirPlay прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="cancel-restart" type="button">Отмена</button><button id="confirm-restart" type="button" class="danger">Перезапустить</button></div></div>
+    </section>
+    <section id="fork" class="page" aria-labelledby="fork-title" hidden>
+      <h2 id="fork-title" class="visually-hidden">Функции форка для Станции Макс</h2>
+      <p class="intro">Функции, которых нет в исходном Quasar Bridge. Включите нужные, сохраните и перезапустите Bridge: изменения на этой странице применяются только после перезапуска.</p>
+      <div class="settings-tools"><button id="fork-refresh" type="button" class="quiet">Обновить значения</button></div>
+      <p id="fork-message" class="notice" role="status" hidden></p>
+      <form id="fork-form" novalidate><div id="fork-fields"></div><div class="save-bar"><div><strong id="fork-dirty">Нет несохранённых изменений</strong><span id="fork-pending" class="muted small"></span></div><div class="actions"><button id="fork-discard" type="button" class="quiet" disabled>Отменить правки</button><button id="fork-save" type="submit" class="primary" disabled>Сохранить в файл</button><button id="fork-restart" type="button" disabled>Перезапустить Bridge…</button></div></div></form>
+      <div id="fork-restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и AirPlay прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="fork-cancel-restart" type="button">Отмена</button><button id="fork-confirm-restart" type="button" class="primary">Перезапустить</button></div></div>
+      <section id="fork-status-section" class="surface" aria-labelledby="fork-status-title" hidden><h3 id="fork-status-title">Задаётся при запуске</h3><p class="muted fork-text">Эти функции включаются переменными окружения или файлом модели на колонке, из панели они не меняются.</p><dl id="fork-status" class="detail-list fork-status"></dl></section>
     </section>
     <section id="query" class="page" aria-labelledby="query-title" hidden>
       <h2 id="query-title" class="visually-hidden">Чат с колонкой</h2>

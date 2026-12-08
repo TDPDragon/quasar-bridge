@@ -357,3 +357,10 @@ footer { display:flex; gap:12px; border-top:1px solid var(--line); padding:22px 
 #routing-live { margin-top:14px; }
 #routing-live summary { cursor:pointer; font-size:13px; color:var(--accent); }
 #routing-live>p { margin:10px 0; }
+.fork-card { padding:0; }
+.fork-card>.section-heading { padding:20px 22px 0; margin-bottom:8px; }
+.fork-card>.fork-text { padding:0 22px 18px; margin:0; max-width:78ch; line-height:1.6; }
+.fork-card .setting-row .setting-path { display:none; }
+.fork-state { font-size:12px; padding:3px 9px; border-radius:4px; background:var(--background); color:var(--muted); white-space:nowrap; }
+.fork-state.on { background:var(--tint); color:var(--accent); }
+.fork-status dt code { display:block; margin-top:3px; }

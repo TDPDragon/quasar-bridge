@@ -396,6 +396,9 @@ func parseConfigWithDir(raw []byte, dir string, modelOptional bool) (config, err
 	}
 	cfg.AirPlay.defaults()
 	cfg.SmartTube.defaults()
+	if cfg.SmartTube.IntentDelayMS > 10000 {
+		return cfg, errors.New("smarttube.intent_delay_ms must be between 0 and 10000")
+	}
 	cfg.FkCensor.Defaults()
 	if err := cfg.FkCensor.Validate(); err != nil {
 		return cfg, err

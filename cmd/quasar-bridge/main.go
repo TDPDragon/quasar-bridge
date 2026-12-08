@@ -248,7 +248,7 @@ func main() {
 		}
 		return client.Query(ctx, text)
 	}
-	configuration.restart = func(ctx context.Context) (any, error) { return update.New(*path).Restart(ctx) }
+	configuration.restart = supervisedRestart(func(ctx context.Context) (any, error) { return update.New(*path).Restart(ctx) })
 	engine.Configuration = cfg.AssistantTools.Enabled && cfg.AssistantTools.Configuration
 	if cfg.Mode == "hybrid" {
 		engine.Diagnostics = configuration.SetDiagnosticsNetworkAccess
@@ -453,6 +453,7 @@ func main() {
 		result["version"], result["llm_model"], result["llm_api"] = update.Version, configuration.activeModel(), cfg.LLMAPI
 		result["uptime_seconds"] = int64(time.Since(startedAt).Seconds())
 		result["diagnostics"] = map[string]any{"network_access": configuration.diagnosticsNetworkAccess(), "port": cfg.Diagnostics.Port, "address": panel.Address()}
+		result["fork"] = forkStatus(cfg)
 		return result
 	}
 	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second)}

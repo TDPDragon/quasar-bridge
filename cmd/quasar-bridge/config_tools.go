@@ -79,6 +79,15 @@ var voiceSettings = []voiceSetting{
 	{"airplay.name", "Строка: имя приёмника в списке AirPlay; пустая — имя по умолчанию.", "", true},
 	{"airplay.output_delay_ms", "Задержка вывода аудио в миллисекундах: целое число 0..5000; null — по умолчанию.", "", true},
 	{"airplay.initial_volume_db", "Начальная громкость AirPlay в децибелах: число -144..0; null — по умолчанию.", "", true},
+	// Station Max fork features. Endpoints, packages and cache paths stay file-only.
+	{"soundcloud.disabled", "Логическое: true отключает поиск музыки в SoundCloud; false включает.", "QUASAR_SOUNDCLOUD_DISABLED", true},
+	{"soundcloud.request_timeout_ms", "Тайм-аут запросов к SoundCloud в миллисекундах: целое число 1..120000.", "", true},
+	{"fkcensor.disabled", "Логическое: true отключает каталог FkCensor (версии треков без цензуры); false включает.", "QUASAR_FKCENSOR_DISABLED", true},
+	{"fkcensor.refresh_minutes", "Интервал обновления каталога FkCensor в минутах: целое число 1..1440.", "", true},
+	{"fkcensor.request_timeout_ms", "Тайм-аут запросов FkCensor в миллисекундах: целое число 1..120000.", "", true},
+	{"smarttube.disabled", "Логическое: true отключает голосовой запуск SmartTube, Zona и LazyMedia; false включает.", "", true},
+	{"smarttube.intent_delay_ms", "Пауза между командами ТВ-приложению в миллисекундах: целое число 1..10000.", "", true},
+	{"tts_replacements", "Объект замен перед озвучиванием ответа модели: ключ — что заменить, значение — на что. Пустых строк быть не должно; {} очищает.", "", true},
 }
 
 type configurationControl struct {

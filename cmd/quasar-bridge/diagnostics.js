@@ -1,7 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const pageNames = { overview: "Обзор", routing: "Маршрутизация", account: "ChatGPT", settings: "Настройки", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
+const pageNames = { overview: "Обзор", routing: "Маршрутизация", account: "ChatGPT", settings: "Настройки", fork: "Форк", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
 const state = { page: "overview", status: null, config: null, restartRun: "", settings: new Map(), drafts: new Map(), configBusy: false, statusBusy: false, historyBusy: false, airplayBusy: false, queryBusy: false, queryDialog: storedQueryDialog(), queryMessages: [], queryExpired: false };
 function storedQueryDialog() {
   try { return sessionStorage.getItem("quasarBridge.queryDialog") || ""; } catch (_) { return ""; }
@@ -44,6 +44,10 @@ function message(id, text = "", error = false) {
   node.textContent = text;
   node.classList.toggle("error", error);
   node.hidden = !text;
+}
+function configMessage(text = "", error = false) {
+  // The fork page shares the settings save flow, so it shows the same result.
+  message("config-message", text, error); message("fork-message", text, error);
 }
 function routeName(route) {
   return ({ yandex: "Алиса", llm: "Модель", home: "Умный дом", music: "Музыка", playback: "Управление воспроизведением", airplay: "AirPlay", diagnostics: "Веб-интерфейс", classify: "Классификатор", proxy: "Прокси", observe: "Наблюдение" })[route] || route || "Не определён";
@@ -113,6 +117,7 @@ const stationModels = new Map([
 ]);
 function renderStatus(data) {
   state.status = data;
+  renderForkStatus();
   setConnected(true);
   if (data.version) byId("version").textContent = "Версия " + data.version;
   byId("overview-mode").textContent = ({ hybrid: "Гибридный режим", observe: "Наблюдение", proxy: "Прокси" })[data.mode] || data.mode || "Работает";
@@ -218,7 +223,8 @@ function settingRow(setting, index) {
   const description = element("div");
   const label = element("label", "", settingLabels[path] || path);
   label.htmlFor = "setting-" + index;
-  const help = element("p", "setting-description", setting.description || ""); help.id = "setting-help-" + index;
+  const inverted = invertedSettings.has(path);
+  const help = element("p", "setting-description", forkHelp[path] || setting.description || ""); help.id = "setting-help-" + index;
   description.append(label, help, element("code", "setting-path", path));
   const flags = element("div", "setting-flags");
   flags.append(element("span", "badge", setting.restart_required ? "Требует перезапуска" : "Применяется без перезапуска"));
@@ -246,7 +252,7 @@ function settingRow(setting, index) {
     for (const [value, text] of options) { const option = element("option", "", text); option.value = value; control.append(option); }
     control.value = raw;
   } else if (kind === "boolean") {
-    control = element("input"); control.type = "checkbox"; control.checked = raw === "true";
+    control = element("input"); control.type = "checkbox"; control.checked = (raw === "true") !== inverted;
     const switchLabel = element("label", "switch-label"); switchLabel.htmlFor = "setting-" + index;
     const caption = element("span", "", control.checked ? "Включено" : "Выключено");
     switchLabel.append(control, caption); editor.append(switchLabel);
@@ -271,7 +277,7 @@ function settingRow(setting, index) {
   } else if (kind !== "boolean") editor.append(control);
   const error = element("p", "field-error"); error.id = "setting-error-" + index; error.hidden = true; editor.append(error);
   control.addEventListener("input", () => {
-    const rawValue = kind === "boolean" ? String(control.checked) : control.value;
+    const rawValue = kind === "boolean" ? String(control.checked !== inverted) : control.value;
     state.drafts.set(path, rawValue);
     if (kind === "boolean") control.nextElementSibling.textContent = control.checked ? "Включено" : "Выключено";
     row.classList.toggle("dirty", isDirty(setting));
@@ -283,7 +289,8 @@ function settingRow(setting, index) {
       byId(control.id).focus();
     }
   });
-  if (setting.pending || setting.writable === false) {
+  // Raw *.disabled values would read backwards next to an "on" switch.
+  if ((setting.pending || setting.writable === false) && !inverted) {
     const values = element("div", "setting-values");
     for (const [name, value] of [["Действует: ", setting.active], ["В файле: ", setting.saved], ...(setting.writable === false ? [["С учётом окружения: ", setting.effective]] : [])]) {
       const line = element("div", "", name); line.append(element("code", "", shortValue(value))); values.append(line);
@@ -299,6 +306,7 @@ function renderSettings() {
   const groups = new Map();
   let index = 0;
   for (const setting of state.settings.values()) {
+    if (forkPaths.has(setting.path)) continue;
     const group = settingGroup(setting.path);
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(settingRow(setting, index++));
@@ -310,7 +318,7 @@ function renderSettings() {
     const summary = element("summary", "", name); summary.append(element("span", "group-count", String(groups.get(name).length)));
     section.append(summary, ...groups.get(name)); return section;
   }));
-  filterSettings(); updateConfigSummary();
+  filterSettings(); renderFork(); updateConfigSummary();
 }
 function filterSettings() {
   const query = byId("settings-search").value.trim().toLocaleLowerCase("ru-RU");
@@ -322,7 +330,7 @@ function filterSettings() {
     if (query && count) group.open = true;
     group.querySelector(".group-count").textContent = String(count);
   });
-  byId("config-summary").textContent = query ? "Найдено настроек: " + visible : "Доступно настроек: " + state.settings.size + ". Секреты и служебные параметры в панели не отображаются.";
+  byId("config-summary").textContent = query ? "Найдено настроек: " + visible : "Доступно настроек: " + [...state.settings.keys()].filter(path => !forkPaths.has(path)).length + ". Секреты и служебные параметры в панели не отображаются.";
 }
 function updateConfigSummary() {
   const count = dirtySettings().length;
@@ -344,6 +352,7 @@ function updateConfigSummary() {
   else if (config?.restart_required) text = "Сохранённые настройки требуют перезапуска Bridge.";
   byId("overview-config").textContent = config ? text : "Настройки ещё не загружены.";
   byId("apply-help").textContent = text + (count ? " Несохранённые правки при этом не применяются." : "");
+  updateForkSummary();
 }
 async function loadConfig(reportError = true) {
   try {
@@ -355,19 +364,19 @@ async function loadConfig(reportError = true) {
     renderSettings();
     if (restartFinished) {
       const confirmed = state.restartRun && state.status?.run && state.restartRun !== state.status.run;
-      message("config-message", confirmed ? "Новый процесс Bridge на связи. Состояние настроек обновлено." : "Bridge на связи; перезапуск не подтверждён. Проверьте действующие настройки и журнал.");
+      configMessage(confirmed ? "Новый процесс Bridge на связи. Состояние настроек обновлено." : "Bridge на связи; перезапуск не подтверждён. Проверьте действующие настройки и журнал.");
       state.restartRun = "";
     }
     return true;
   } catch (error) {
-    if (reportError) message("config-message", error.message, true);
+    if (reportError) configMessage(error.message, true);
     if (!state.config) { byId("overview-config").textContent = "Не удалось загрузить настройки."; byId("config-summary").textContent = "Каталог настроек недоступен. Нажмите «Обновить значения», чтобы повторить."; }
     return false;
   }
 }
 function lockSettings(locked) {
   state.configBusy = locked;
-  document.querySelectorAll("#settings-fields [data-path]").forEach(control => { control.disabled = locked || state.settings.get(control.dataset.path)?.writable === false; });
+  document.querySelectorAll("#settings-fields [data-path], #fork-fields [data-path]").forEach(control => { control.disabled = locked || state.settings.get(control.dataset.path)?.writable === false; });
   updateConfigSummary();
 }
 async function saveConfig(event) {
@@ -375,18 +384,18 @@ async function saveConfig(event) {
   if (state.configBusy) return;
   const dirty = dirtySettings();
   if (!dirty.length) return;
-  if (dirty.length > 32) { message("config-message", "За один раз можно сохранить до 32 настроек. Сохраните изменения меньшими группами.", true); return; }
+  if (dirty.length > 32) { configMessage("За один раз можно сохранить до 32 настроек. Сохраните изменения меньшими группами.", true); return; }
   const changes = {};
   try { for (const setting of dirty) changes[setting.path] = parseValue(setting, state.drafts.get(setting.path)); }
-  catch (error) { message("config-message", error.message, true); return; }
-  lockSettings(true); message("config-message", "Сохраняем настройки…");
+  catch (error) { configMessage(error.message, true); return; }
+  lockSettings(true); configMessage("Сохраняем настройки…");
   try {
     const result = await post("api/config", { changes });
     state.config = { ...state.config, ...result };
     for (const setting of dirty) state.drafts.delete(setting.path);
     await loadConfig(false);
-    message("config-message", "Настройки сохранены в файл. " + (result.restart_required ? "Для применения нужен перезапуск Bridge." : result.pending?.length ? "Теперь примените изменения без перезапуска." : "Изменений для применения нет."));
-  } catch (error) { message("config-message", error.message, true); }
+    configMessage("Настройки сохранены в файл. " + (result.restart_required ? "Для применения нужен перезапуск Bridge." : result.pending?.length ? "Теперь примените изменения без перезапуска." : "Изменений для применения нет."));
+  } catch (error) { configMessage(error.message, true); }
   finally { lockSettings(false); }
 }
 async function applyConfig(action) {
@@ -394,17 +403,17 @@ async function applyConfig(action) {
   lockSettings(true);
   try {
     const result = await post("api/apply", { action });
-    byId("restart-confirmation").hidden = true;
+    byId("restart-confirmation").hidden = true; byId("fork-restart-confirmation").hidden = true;
     if (result.status === "scheduled" || result.restart_scheduled) state.restartRun = state.status?.run || "";
     state.config = { ...state.config, ...result, restart_scheduled: result.status === "scheduled" || result.restart_scheduled };
     if (result.status === "scheduled" || result.restart_scheduled) {
-      message("config-message", "Перезапуск запланирован. Дождитесь повторного подключения панели.");
+      configMessage("Перезапуск запланирован. Дождитесь повторного подключения панели.");
       setConnected(false);
     } else {
-      message("config-message", "Сохранённые настройки применены.");
+      configMessage("Сохранённые настройки применены.");
       await loadConfig(false); await loadStatus();
     }
-  } catch (error) { message("config-message", error.message, true); }
+  } catch (error) { configMessage(error.message, true); }
   finally { lockSettings(false); }
 }
 function queryText() {
@@ -784,7 +793,7 @@ function navigate() {
   for (const id of Object.keys(pageNames)) byId(id).hidden = id !== page;
   document.querySelectorAll(".nav-link").forEach(link => { const active = link.hash === "#" + page; link.classList.toggle("active", active); if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   byId("page-title").textContent = pageNames[page]; document.title = pageNames[page] + " — Quasar Bridge";
-  if (page === "settings") loadConfig();
+  if (page === "settings" || page === "fork") loadConfig();
   if (page === "routing") loadRouting();
   if (page === "account") loadAccount();
   if (page === "history") loadHistory();
@@ -797,10 +806,10 @@ function navigate() {
 }
 document.querySelector(".skip-link").addEventListener("click", event => { event.preventDefault(); byId("content").focus(); });
 byId("refresh-status").addEventListener("click", () => loadStatus(true));
-byId("refresh-config").addEventListener("click", () => { message("config-message"); loadConfig(); });
+byId("refresh-config").addEventListener("click", () => { configMessage(); loadConfig(); });
 byId("settings-search").addEventListener("input", filterSettings);
 byId("settings-form").addEventListener("submit", saveConfig);
-byId("discard-config").addEventListener("click", () => { state.drafts.clear(); renderSettings(); message("config-message", "Несохранённые правки отменены."); });
+byId("discard-config").addEventListener("click", () => { state.drafts.clear(); renderSettings(); configMessage("Несохранённые правки отменены."); });
 byId("reload-config").addEventListener("click", () => applyConfig("reload"));
 byId("restart-config").addEventListener("click", () => { byId("restart-confirmation").hidden = false; byId("confirm-restart").focus(); });
 byId("cancel-restart").addEventListener("click", () => { byId("restart-confirmation").hidden = true; byId("restart-config").focus(); });
@@ -840,6 +849,7 @@ window.addEventListener("beforeunload", event => { if (dirtySettings().length) {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadStatus(); loadLogs(); } });
 setupRouting();
 setupAccount();
+setupFork();
 restoreChat();
 loadStatus();
 if (location.hash !== "#settings") loadConfig();
