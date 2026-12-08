@@ -1,4 +1,4 @@
-// led-painter v5: подсветка кольца Станции Макс по правилам «сцена → эффект».
+// led-painter v6: подсветка кольца Станции Макс по правилам «сцена → вид».
 //
 // Как устроено кольцо (проверено 2026-12-08, в т.ч. по дизассемблеру quasar_led_ring.ko):
 //   - 24 сегмента RGB = 72 LED-узла /sys/class/leds/station2:{red,green,blue}:ringN.
@@ -11,21 +11,22 @@
 //     led-class в ядре). Поэтому писать в узлы можно только после захвата, а после —
 //     обязательно вернуть триггер.
 //
-// Что делает v5:
+// Что делает v6:
 //   - Сцену (тишина, Алиса рисует, нейросеть думает / отвечает / слушает продолжение) определяет
 //     по bridge.log (turns.go) и по кадрам Алисы в fb5.
-//   - Как выглядит каждая сцена, берёт из led.json (config.go): не трогать, анимация Алисы
-//     в своём цвете, ровный цвет, дыхание, бегущий огонёк, погасить. Файл пишет панель Bridge,
-//     painter перечитывает его на лету. Без файла ведёт себя как v4: ход нейросети малахитовый,
-//     остальное у Алисы.
+//   - Как выглядит каждая сцена, берёт из led.json (config.go). Вид складывается из цвета (один
+//     или градиент, по кругу или во времени), формы (всё кольцо, огоньки, дуги, анимация Алисы)
+//     и движения (вращение, дыхание, мерцание). Файл пишет панель Bridge, painter перечитывает
+//     его на лету. Без файла ведёт себя как v4: ход нейросети малахитовый, остальное у Алисы.
 //   - Пока сцена отдана Алисе, в кольцо не пишет. Если и тишина, и «Алиса рисует» отданы Алисе
 //     и вспышек нет — не опрашивает даже fb (как v4).
 //   - Чтобы показать свой вид, ЗАХВАТЫВАЕТ кольцо (снимает триггер со всех 72 узлов), потом
 //     ВОЗВРАЩАЕТ: ставит led_ring_fb и «пинает» fb5 (open+close → модуль выводит кадр Алисы).
 //     После договорённого ответа отпускает с задержкой 0,4 с: колонка через ~0,1 с сама начинает
 //     слушать продолжение, и кольцо не мигает на стыке.
+//   - Между видами переходит плавно, в том числе от кадра Алисы при захвате.
 //   - Разовые события (ошибка нейросети, вызов инструмента, старт музыки, шёпот, запуск Bridge)
-//     показывает короткой вспышкой поверх сцены.
+//     показывает коротким эффектом поверх сцены: вспышка, проход по кругу, волна.
 //   - При выходе (SIGTERM/SIGINT/SIGHUP, паника) кольцо возвращается. Если процесс убит
 //     насмерть (kill -9), триггеры вернёт watchdog.sh или следующий запуск.
 //
@@ -55,7 +56,7 @@ import (
 )
 
 const (
-	version   = "v5"
+	version   = "v6"
 	aliceTrig = "led_ring_fb"
 )
 
@@ -302,18 +303,19 @@ type painter struct {
 	interval time.Duration // шаг, когда зеркалим анимацию Алисы
 
 	state atomic.Pointer[sceneState]
-	flash atomic.Pointer[flash]
+	fx    atomic.Pointer[fx]
 	show  atomic.Pointer[showReq]
+	fade  atomic.Int64 // плавный переход между видами, мс
 	quit  atomic.Bool
 	wake  chan struct{}
 	done  chan struct{}
 }
 
 const (
-	aliceGap  = 600 * time.Millisecond // сколько тёмных кадров подряд считаем паузой внутри анимации Алисы
-	pollStep  = 20 * time.Millisecond  // опрос fb, когда ждём Алису или держим ровный цвет
-	animStep  = 33 * time.Millisecond  // дыхание и бегущий огонёк
-	flashStep = 15 * time.Millisecond
+	aliceGap = 600 * time.Millisecond // сколько тёмных кадров подряд считаем паузой внутри анимации Алисы
+	pollStep = 20 * time.Millisecond  // опрос fb, когда ждём Алису или держим ровный цвет
+	animStep = 33 * time.Millisecond  // движение и плавные переходы
+	fxStep   = 15 * time.Millisecond
 )
 
 func (p *painter) kick() {
@@ -334,9 +336,9 @@ func (p *painter) setPlan(pl *plan, linger time.Duration) {
 	p.kick()
 }
 
-func (p *painter) startFlash(f *flash) {
+func (p *painter) startFX(f *fx) {
 	f.start = time.Now()
-	p.flash.Store(f)
+	p.fx.Store(f)
 	p.kick()
 }
 
@@ -384,21 +386,27 @@ func (p *painter) checkOwners(when string) {
 func (p *painter) run() {
 	defer close(p.done)
 	size := p.in.n * 3
-	cur, out, shown := make([]byte, size), make([]byte, size), make([]byte, size)
+	cur, out, shown, fadeFrom := make([]byte, size), make([]byte, size), make([]byte, size), make([]byte, size)
 	captured := false
 	var (
-		since, scaleAt, aliceAt, lookAt time.Time
-		healAt                          = time.Now()
+		since, scaleAt, aliceAt, fadeAt time.Time
+		born                            = time.Now() // общий отсчёт анимаций: смена вида не сбивает фазу
+		healAt                          = born
 		frames                          int
 		scale                           = 1.0
-		alice                           bool
+		alice, leaving                  bool
 		curLook                         *look
 	)
+	dim := func(dst, src []byte) { // кадр Алисы с её же яркостью: то, что сейчас видно на кольце
+		for i, v := range src {
+			dst[i] = byte(float64(v)*scale + 0.5)
+		}
+	}
 	release := func() {
 		if !captured {
 			return
 		}
-		captured, curLook = false, nil
+		captured, curLook, leaving = false, nil, false
 		failed := p.out.giveBack(p.in, nil)
 		left := len(p.out.foreign())
 		logln("кольцо возвращено Алисе: держали %.1fs, кадров %d, ошибок записи %d, не у Алисы %d/%d",
@@ -435,9 +443,9 @@ func (p *painter) run() {
 				pl = st.prev
 			}
 		}
-		fl := p.flash.Load()
+		fl := p.fx.Load()
 		if fl != nil && now.Sub(fl.start) >= fl.total() {
-			p.flash.CompareAndSwap(fl, nil)
+			p.fx.CompareAndSwap(fl, nil)
 			fl = nil
 		}
 		sh := p.show.Load()
@@ -445,9 +453,9 @@ func (p *painter) run() {
 			p.show.CompareAndSwap(sh, nil)
 			sh = nil
 		}
-		if pl.empty() && fl == nil && sh == nil {
-			// Всё у Алисы: не пишем и не опрашиваем, спим до следующего события.
-			release()
+		// Всё у Алисы и кольцо уже у неё: не пишем и не опрашиваем, спим до следующего события.
+		asleep := pl.empty() && fl == nil && sh == nil
+		if asleep && !captured {
 			alice = false
 			select {
 			case <-p.wake:
@@ -473,10 +481,33 @@ func (p *painter) run() {
 		default:
 			lk = pl.quiet
 		}
+		fade := time.Duration(p.fade.Load()) * time.Millisecond
 		if lk == nil && fl == nil {
-			// Сейчас очередь Алисы, но следим за fb: как только она замолчит или заговорит,
-			// вид может смениться.
+			// Очередь Алисы. Сначала плавно уходим к её кадру, потом отдаём кольцо.
+			if captured && fade > 0 {
+				if !leaving {
+					leaving, curLook, fadeAt = true, nil, now
+					copy(fadeFrom, shown)
+				}
+				if k := float64(now.Sub(fadeAt)) / float64(fade); k < 1 {
+					dim(out, cur)
+					for i := range out {
+						out[i] = byte(float64(fadeFrom[i]) + (float64(out[i])-float64(fadeFrom[i]))*k + 0.5)
+					}
+					if !bytes.Equal(out, shown) {
+						p.out.paint(out)
+						copy(shown, out)
+						frames++
+					}
+					pause(animStep)
+					continue
+				}
+			}
 			release()
+			if asleep {
+				continue
+			}
+			// Следим за fb: как только Алиса замолчит или заговорит, вид может смениться.
 			if now.Sub(healAt) > 60*time.Second {
 				p.checkOwners("проверка в простое")
 				healAt = now
@@ -484,25 +515,47 @@ func (p *painter) run() {
 			pause(pollStep)
 			continue
 		}
+		leaving = false
 
 		if now.Sub(scaleAt) > 500*time.Millisecond {
 			scale, scaleAt = p.scale(), now
 		}
 		step := pollStep
-		if fl != nil {
-			fl.render(out, now.Sub(fl.start), scale)
-			step = flashStep
-		} else {
+		if lk != nil {
 			if lk != curLook {
-				curLook, lookAt = lk, now
+				if captured {
+					copy(fadeFrom, shown) // плавно уходим от прежнего вида
+					fadeAt = now
+				}
+				curLook = lk
 			}
-			lk.render(cur, out, now.Sub(lookAt), scale)
-			switch lk.effect {
-			case fxRecolor:
+			lk.render(cur, out, now.Sub(born), scale)
+			switch {
+			case lk.shape == shAlice && !lk.dark:
 				step = p.interval
-			case fxBreathe, fxSpin:
+			case lk.animated():
 				step = animStep
 			}
+		} else {
+			// Сцена у Алисы, но идёт эффект события: под ним остаётся её кадр.
+			curLook = nil
+			dim(out, cur)
+			step = p.interval
+		}
+		if !captured {
+			dim(fadeFrom, cur) // входим плавно от того, что рисует Алиса
+			fadeAt = now
+		}
+		if fade > 0 && now.Sub(fadeAt) < fade {
+			k := float64(now.Sub(fadeAt)) / float64(fade)
+			for i := range out {
+				out[i] = byte(float64(fadeFrom[i]) + (float64(out[i])-float64(fadeFrom[i]))*k + 0.5)
+			}
+			step = min(step, animStep)
+		}
+		if fl != nil {
+			fl.apply(out, now.Sub(fl.start), scale)
+			step = fxStep
 		}
 		if !captured {
 			if failed := p.out.capture(out); failed > 0 {
@@ -655,12 +708,13 @@ func (d *daemon) reload(force bool) bool {
 	}
 	d.cfg, d.cfgErr = cfg, ""
 	flashes := 0
-	for _, f := range cfg.Flashes {
-		if f.Effect == "flash" {
+	for _, e := range cfg.Events {
+		if e.On {
 			flashes++
 		}
 	}
-	logln("правила загружены (%s): включено %v, яркость %d%%, сцены %v, вспышки %d, цвета по правилам %d",
+	d.p.fade.Store(int64(cfg.FadeMS))
+	logln("правила загружены (%s): включено %v, яркость %d%%, сцены %v, события %d, цвета по правилам %d",
 		d.cfgPath, cfg.Enabled, cfg.Brightness, sceneSummary(cfg), flashes, len(cfg.Personas))
 	return true
 }
@@ -668,7 +722,12 @@ func (d *daemon) reload(force bool) bool {
 func sceneSummary(c ledConfig) string {
 	var out []string
 	for _, name := range []string{scIdle, scAlice, scThinking, scSpeaking, scFollow} {
-		out = append(out, name+"="+c.Scenes[name].Effect)
+		s := c.Scenes[name]
+		if s.Owner == ownMine {
+			out = append(out, name+"=mine/"+s.Shape)
+		} else {
+			out = append(out, name+"="+s.Owner)
+		}
 	}
 	return strings.Join(out, " ")
 }
@@ -695,19 +754,26 @@ func (d *daemon) writeStatus() {
 	}
 }
 
-// showPreview выполняет просьбу панели «показать на кольце».
+// showPreview выполняет просьбу панели «показать на кольце». Яркость, гамма и подгонка берутся
+// из просьбы: панель показывает правки, которые ещё не сохранены.
 func (d *daemon) showPreview(pv *preview) {
-	if pv.Flash != nil {
-		logln("предпросмотр: вспышка %s", pv.Flash.Color)
-		d.p.startFlash(d.cfg.makeFlash(*pv.Flash))
-		return
+	c := d.cfg
+	c.Gamma, c.Mirror, c.Offset = pv.Gamma, pv.Mirror, clampInt(pv.Offset, 0, 23, 0)
+	c.Brightness = clampInt(pv.Brightness, 1, 100, c.Brightness)
+	switch {
+	case pv.Stop:
+		d.p.preview(nil, 0)
+	case pv.Event != nil:
+		logln("предпросмотр: событие %s %s", pv.Event.Effect, pv.Event.Color)
+		d.p.startFX(c.makeFX(*pv.Event))
+	default:
+		lk := c.sceneLook(*pv.Scene, nil)
+		logln("предпросмотр: вид %s/%s на %d с", pv.Scene.Owner, pv.Scene.Shape, pv.Seconds)
+		if lk != nil {
+			lk.demo = true // Алиса сейчас может молчать — её анимацию показываем условно
+		}
+		d.p.preview(lk, time.Duration(pv.Seconds)*time.Second)
 	}
-	sc := *pv.Scene
-	if sc.Effect == fxRecolor {
-		sc.Effect = fxSolid // анимации Алисы сейчас может не быть — показываем сам цвет
-	}
-	logln("предпросмотр: %s %s на %d с", sc.Effect, sc.Color, pv.Seconds)
-	d.p.preview(d.cfg.sceneLook(sc, ""), time.Duration(pv.Seconds)*time.Second)
 }
 
 func main() {
@@ -785,10 +851,10 @@ func main() {
 		}
 		d.cfg = defaultConfig()
 		sc := d.cfg.Scenes[scSpeaking]
-		sc.Effect, sc.Level = fxSolid, 60
+		sc.Shape, sc.Level = shFull, 60
 		go p.run()
 		logln("test %ds", n)
-		p.preview(d.cfg.sceneLook(sc, ""), time.Duration(n)*time.Second)
+		p.preview(d.cfg.sceneLook(sc, nil), time.Duration(n)*time.Second)
 		select {
 		case <-time.After(time.Duration(n) * time.Second):
 		case <-sig:
@@ -815,7 +881,7 @@ func main() {
 	lines := make(chan string, 1024)
 	go follow(env("QUASAR_LED_LOG", "/data/quasar-bridge/bridge.log"), lines)
 
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(100 * time.Millisecond)
 	safety := time.NewTicker(time.Second)
 	for {
 		select {
@@ -847,9 +913,9 @@ func main() {
 				d.apply(u.why, hold)
 			}
 			if u.event != "" {
-				if f := d.cfg.flashLook(u.event); f != nil {
-					logln("вспышка %s (%s)", u.event, u.why)
-					p.startFlash(f)
+				if f := d.cfg.eventFX(u.event); f != nil {
+					logln("событие %s: %s (%s)", u.event, f.kind, u.why)
+					p.startFX(f)
 				}
 			}
 		}
