@@ -1,5 +1,4 @@
-// led-painter v4: красит кольцо Станции Макс в малахитовый на время хода нейросети
-// и возвращает кольцо Алисе, как только ход закончился.
+// led-painter v5: подсветка кольца Станции Макс по правилам «сцена → эффект».
 //
 // Как устроено кольцо (проверено 2026-12-08, в т.ч. по дизассемблеру quasar_led_ring.ko):
 //   - 24 сегмента RGB = 72 LED-узла /sys/class/leds/station2:{red,green,blue}:ringN.
@@ -9,39 +8,46 @@
 //     /sys/class/backlight/fb5. Узлы без триггера он пропускает.
 //   - Запись в brightness узла идёт на чип напрямую.
 //   - ГЛАВНАЯ ЛОВУШКА: запись «0» в brightness сама снимает с узла триггер (так устроен
-//     led-class в ядре). v3 писал нули, не возвращая триггер, и навсегда отбирал сегменты
-//     у Алисы — отсюда «painter глушит Алису».
+//     led-class в ядре). Поэтому писать в узлы можно только после захвата, а после —
+//     обязательно вернуть триггер.
 //
-// Что делает v4:
-//   - В простое НЕ делает ничего: триггеры у Алисы, в кольцо не пишет, fb не опрашивает.
-//   - На ход нейросети (см. turns.go) ЗАХВАТЫВАЕТ кольцо: снимает триггер со всех 72 узлов
-//     и зеркалит кадры Алисы из fb5 в малахитовом (яркость по сегментам та же, анимация та же).
-//     Если Алиса ничего не рисует — кольцо тёмное, никакого «дыхания».
-//   - В конце хода ВОЗВРАЩАЕТ кольцо: ставит led_ring_fb на все узлы и «пинает» fb5
-//     (open+close → модуль сам выводит текущий кадр Алисы в её цветах). После договорённого
-//     ответа отпускает с задержкой 0,4 с: колонка через ~0,1 с сама начинает слушать
-//     продолжение, и кольцо остаётся зелёным без мигания на стыке.
-//   - При выходе (SIGTERM/SIGINT/SIGHUP, паника) кольцо тоже возвращается. Если процесс убит
+// Что делает v5:
+//   - Сцену (тишина, Алиса рисует, нейросеть думает / отвечает / слушает продолжение) определяет
+//     по bridge.log (turns.go) и по кадрам Алисы в fb5.
+//   - Как выглядит каждая сцена, берёт из led.json (config.go): не трогать, анимация Алисы
+//     в своём цвете, ровный цвет, дыхание, бегущий огонёк, погасить. Файл пишет панель Bridge,
+//     painter перечитывает его на лету. Без файла ведёт себя как v4: ход нейросети малахитовый,
+//     остальное у Алисы.
+//   - Пока сцена отдана Алисе, в кольцо не пишет. Если и тишина, и «Алиса рисует» отданы Алисе
+//     и вспышек нет — не опрашивает даже fb (как v4).
+//   - Чтобы показать свой вид, ЗАХВАТЫВАЕТ кольцо (снимает триггер со всех 72 узлов), потом
+//     ВОЗВРАЩАЕТ: ставит led_ring_fb и «пинает» fb5 (open+close → модуль выводит кадр Алисы).
+//     После договорённого ответа отпускает с задержкой 0,4 с: колонка через ~0,1 с сама начинает
+//     слушать продолжение, и кольцо не мигает на стыке.
+//   - Разовые события (ошибка нейросети, вызов инструмента, старт музыки, шёпот, запуск Bridge)
+//     показывает короткой вспышкой поверх сцены.
+//   - При выходе (SIGTERM/SIGINT/SIGHUP, паника) кольцо возвращается. Если процесс убит
 //     насмерть (kill -9), триггеры вернёт watchdog.sh или следующий запуск.
 //
 // Режимы:  led-painter            демон (следит за bridge.log)
 //
-//	led-painter -test 5    захватить кольцо на 5 с (ровный малахит, если Алиса молчит) и вернуть
+//	led-painter -test 5    захватить кольцо на 5 с (ровный цвет нейросети) и вернуть
 //	led-painter -status    показать, чьи сейчас узлы
 //	led-painter -restore   вернуть все узлы Алисе
-//	led-painter -replay F  прогнать лог F через разбор ходов (кольцо не трогает)
+//	led-painter -replay F  прогнать лог F через разбор сцен (кольцо не трогает)
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -49,7 +55,7 @@ import (
 )
 
 const (
-	version   = "v4"
+	version   = "v5"
 	aliceTrig = "led_ring_fb"
 )
 
@@ -68,15 +74,40 @@ func envI(k string, def int) int {
 }
 
 var (
-	logf   *os.File
-	logTee bool // дублировать в stdout (ручные режимы)
+	logMu    sync.Mutex
+	logf     *os.File
+	logPath  string
+	logBytes int64
+	logTee   bool // дублировать в stdout (ручные режимы)
 )
+
+const logLimit = 256 << 10
+
+func openLog(path string) {
+	logPath = path
+	if st, err := os.Stat(path); err == nil {
+		logBytes = st.Size()
+	}
+	if logBytes > logLimit {
+		os.Rename(path, path+".1")
+		logBytes = 0
+	}
+	logf, _ = os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+}
 
 func logln(format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	line := time.Now().Format("2006-01-02 15:04:05.000 ") + msg + "\n"
+	logMu.Lock()
+	defer logMu.Unlock()
 	if logf != nil {
 		logf.WriteString(line)
+		// painter живёт неделями: журнал подрезаем на ходу, а не только при старте.
+		if logBytes += int64(len(line)); logBytes > logLimit {
+			logf.Close()
+			logf = nil
+			openLog(logPath)
+		}
 	}
 	if logf == nil || logTee {
 		os.Stdout.WriteString(line)
@@ -251,38 +282,71 @@ func (r *ring) giveBack(fb *fbIn, idx []int) (failed int) {
 
 // ---------- painter ----------
 
+// sceneState — что показывать сейчас. Пока не наступил hold, действует прежний план prev:
+// так сцена отпускается с задержкой.
+type sceneState struct {
+	pl, prev *plan
+	hold     time.Time
+}
+
+// showReq — предпросмотр из панели: вид поверх любой сцены до момента until.
+type showReq struct {
+	lk    *look
+	until time.Time
+}
+
 type painter struct {
 	in       *fbIn
 	out      *ring
-	r, g, b  float64       // целевой цвет
-	fill     float64       // ровная заливка, когда Алиса ничего не рисует (0 = не трогать)
-	fillWait time.Duration // сколько Алиса должна молчать, чтобы включилась заливка
 	blDir    string        // /sys/class/backlight/fb5: общая яркость кольца, как у Алисы
-	interval time.Duration
+	interval time.Duration // шаг, когда зеркалим анимацию Алисы
 
-	want atomic.Bool
-	hold atomic.Int64 // до какого момента (UnixNano) не отпускать кольцо после want=false
-	quit atomic.Bool
-	wake chan struct{}
-	done chan struct{}
+	state atomic.Pointer[sceneState]
+	flash atomic.Pointer[flash]
+	show  atomic.Pointer[showReq]
+	quit  atomic.Bool
+	wake  chan struct{}
+	done  chan struct{}
 }
 
-// set сообщает циклу, красить ли кольцо. linger > 0: отпустить не сразу, а через linger,
-// если за это время не придёт новое set(true).
-func (p *painter) set(on bool, why string, linger time.Duration) {
-	p.hold.Store(0)
-	if !on && linger > 0 {
-		p.hold.Store(time.Now().Add(linger).UnixNano())
-	}
-	if p.want.Swap(on) != on {
-		logln("malachite %v (%s)", on, why)
-	} else {
-		logln("  … %s", why)
-	}
+const (
+	aliceGap  = 600 * time.Millisecond // сколько тёмных кадров подряд считаем паузой внутри анимации Алисы
+	pollStep  = 20 * time.Millisecond  // опрос fb, когда ждём Алису или держим ровный цвет
+	animStep  = 33 * time.Millisecond  // дыхание и бегущий огонёк
+	flashStep = 15 * time.Millisecond
+)
+
+func (p *painter) kick() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// setPlan сообщает циклу новую сцену. linger > 0: прежний вид держится ещё linger,
+// если за это время не придёт новая сцена.
+func (p *painter) setPlan(pl *plan, linger time.Duration) {
+	st := &sceneState{pl: pl}
+	if old := p.state.Load(); old != nil && linger > 0 {
+		st.prev, st.hold = old.pl, time.Now().Add(linger)
+	}
+	p.state.Store(st)
+	p.kick()
+}
+
+func (p *painter) startFlash(f *flash) {
+	f.start = time.Now()
+	p.flash.Store(f)
+	p.kick()
+}
+
+func (p *painter) preview(lk *look, d time.Duration) {
+	if lk == nil {
+		p.show.Store(nil)
+	} else {
+		p.show.Store(&showReq{lk: lk, until: time.Now().Add(d)})
+	}
+	p.kick()
 }
 
 // scale — яркость кольца, которую выставила Алиса (ночной режим и т.п.).
@@ -307,20 +371,6 @@ func (p *painter) scale() float64 {
 
 func allZero(b []byte) bool { return bytes.Count(b, []byte{0}) == len(b) }
 
-// recolor: кадр Алисы → тот же кадр в нашем цвете. steady — ровная заливка вместо кадра.
-func (p *painter) recolor(src, dst []byte, scale float64, steady bool) {
-	for i := 0; i+2 < len(src); i += 3 {
-		v := float64(max(src[i], max(src[i+1], src[i+2]))) / 255
-		if steady {
-			v = p.fill
-		}
-		v *= scale
-		dst[i] = byte(math.Round(p.r * v))
-		dst[i+1] = byte(math.Round(p.g * v))
-		dst[i+2] = byte(math.Round(p.b * v))
-	}
-}
-
 func (p *painter) checkOwners(when string) {
 	if f := p.out.foreign(); len(f) > 0 {
 		logln("%s: %d узлов не у Алисы, возвращаю", when, len(f))
@@ -334,30 +384,29 @@ func (p *painter) checkOwners(when string) {
 func (p *painter) run() {
 	defer close(p.done)
 	size := p.in.n * 3
-	cur, prev, out := make([]byte, size), make([]byte, size), make([]byte, size)
+	cur, out, shown := make([]byte, size), make([]byte, size), make([]byte, size)
 	captured := false
 	var (
-		since, darkFrom, scaleAt, quietFrom time.Time
-		frames                              int
-		dark                                time.Duration
-		scale                               float64
-		filled                              bool
+		since, scaleAt, aliceAt, lookAt time.Time
+		healAt                          = time.Now()
+		frames                          int
+		scale                           = 1.0
+		alice                           bool
+		curLook                         *look
 	)
 	release := func() {
 		if !captured {
 			return
 		}
-		captured = false
-		if !darkFrom.IsZero() {
-			dark += time.Since(darkFrom)
-		}
+		captured, curLook = false, nil
 		failed := p.out.giveBack(p.in, nil)
 		left := len(p.out.foreign())
-		logln("кольцо возвращено Алисе: держали %.1fs, кадров %d, темно %.1fs, ошибок записи %d, не у Алисы %d/%d",
-			time.Since(since).Seconds(), frames, dark.Seconds(), failed, left, len(p.out.trg))
+		logln("кольцо возвращено Алисе: держали %.1fs, кадров %d, ошибок записи %d, не у Алисы %d/%d",
+			time.Since(since).Seconds(), frames, failed, left, len(p.out.trg))
 		if left > 0 {
 			p.checkOwners("после возврата")
 		}
+		healAt = time.Now()
 	}
 	defer func() {
 		if x := recover(); x != nil {
@@ -368,13 +417,38 @@ func (p *painter) run() {
 	}()
 	heal := time.NewTicker(60 * time.Second)
 	defer heal.Stop()
+	pause := func(d time.Duration) {
+		select {
+		case <-p.wake:
+		case <-time.After(d):
+		}
+	}
 	for {
-		want := p.want.Load() || (captured && time.Now().UnixNano() < p.hold.Load())
-		if p.quit.Load() || !want {
+		if p.quit.Load() {
 			release()
-			if p.quit.Load() {
-				return
+			return
+		}
+		now := time.Now()
+		var pl *plan
+		if st := p.state.Load(); st != nil {
+			if pl = st.pl; now.Before(st.hold) {
+				pl = st.prev
 			}
+		}
+		fl := p.flash.Load()
+		if fl != nil && now.Sub(fl.start) >= fl.total() {
+			p.flash.CompareAndSwap(fl, nil)
+			fl = nil
+		}
+		sh := p.show.Load()
+		if sh != nil && !now.Before(sh.until) {
+			p.show.CompareAndSwap(sh, nil)
+			sh = nil
+		}
+		if pl.empty() && fl == nil && sh == nil {
+			// Всё у Алисы: не пишем и не опрашиваем, спим до следующего события.
+			release()
+			alice = false
 			select {
 			case <-p.wake:
 			case <-heal.C:
@@ -382,55 +456,73 @@ func (p *painter) run() {
 			}
 			continue
 		}
-		now := time.Now()
-		first := !captured
-		if first || now.Sub(scaleAt) > 500*time.Millisecond {
-			if s := p.scale(); s != scale {
-				scale, first = s, true
-			}
-			scaleAt = now
-		}
+
 		p.in.read(cur)
+		if !allZero(cur) {
+			alice, aliceAt = true, now
+		} else if alice && now.Sub(aliceAt) > aliceGap {
+			alice = false
+		}
+		var lk *look
+		switch {
+		case sh != nil:
+			lk = sh.lk
+		case pl.empty():
+		case alice:
+			lk = pl.alice
+		default:
+			lk = pl.quiet
+		}
+		if lk == nil && fl == nil {
+			// Сейчас очередь Алисы, но следим за fb: как только она замолчит или заговорит,
+			// вид может смениться.
+			release()
+			if now.Sub(healAt) > 60*time.Second {
+				p.checkOwners("проверка в простое")
+				healAt = now
+			}
+			pause(pollStep)
+			continue
+		}
+
+		if now.Sub(scaleAt) > 500*time.Millisecond {
+			scale, scaleAt = p.scale(), now
+		}
+		step := pollStep
+		if fl != nil {
+			fl.render(out, now.Sub(fl.start), scale)
+			step = flashStep
+		} else {
+			if lk != curLook {
+				curLook, lookAt = lk, now
+			}
+			lk.render(cur, out, now.Sub(lookAt), scale)
+			switch lk.effect {
+			case fxRecolor:
+				step = p.interval
+			case fxBreathe, fxSpin:
+				step = animStep
+			}
+		}
 		if !captured {
-			p.recolor(cur, out, scale, false)
 			if failed := p.out.capture(out); failed > 0 {
 				logln("захват: %d узлов не отдали триггер", failed)
 			}
-			captured, since, frames, dark, darkFrom = true, now, 0, 0, time.Time{}
-			quietFrom, filled = time.Time{}, false
-		}
-		if !allZero(cur) {
-			quietFrom = time.Time{}
-		} else if quietFrom.IsZero() {
-			quietFrom = now
-		}
-		steady := p.fill > 0 && !quietFrom.IsZero() && now.Sub(quietFrom) >= p.fillWait
-		if first || steady != filled || !bytes.Equal(cur, prev) {
-			copy(prev, cur)
-			filled = steady
-			p.recolor(cur, out, scale, steady)
+			captured, since, frames = true, now, 1
+			copy(shown, out)
+		} else if !bytes.Equal(out, shown) {
 			p.out.paint(out)
+			copy(shown, out)
 			frames++
-			if allZero(out) {
-				if darkFrom.IsZero() {
-					darkFrom = now
-				}
-			} else if !darkFrom.IsZero() {
-				dark += now.Sub(darkFrom)
-				darkFrom = time.Time{}
-			}
 		}
-		time.Sleep(p.interval)
+		pause(step)
 	}
 }
 
 // stop возвращает кольцо и ждёт завершения цикла.
 func (p *painter) stop() {
 	p.quit.Store(true)
-	select {
-	case p.wake <- struct{}{}:
-	default:
-	}
+	p.kick()
 	select {
 	case <-p.done:
 	case <-time.After(3 * time.Second):
@@ -500,12 +592,17 @@ func replay(path string, followWin time.Duration) int {
 	rd := bufio.NewReaderSize(f, 1<<20)
 	for {
 		line, err := rd.ReadString('\n')
-		if on, why, changed, _ := tr.feed(line, time.Now()); changed {
+		if u := tr.feed(line, time.Now()); u.changed || u.event != "" {
 			ts := ""
 			if i := strings.Index(line, `"time":"`); i >= 0 && len(line) > i+31 {
 				ts = line[i+19 : i+31]
 			}
-			fmt.Printf("%s malachite %-5v %s\n", ts, on, why)
+			if u.changed {
+				fmt.Printf("%s scene %-13s %s\n", ts, tr.scene(), u.why)
+			}
+			if u.event != "" {
+				fmt.Printf("%s event %-13s %s\n", ts, u.event, u.why)
+			}
 		}
 		if err != nil {
 			return 0
@@ -522,6 +619,95 @@ func lock(path string) bool {
 	}
 	lockFile = f
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+}
+
+// daemon — всё, что нужно главному циклу: правила, разбор лога и painter.
+type daemon struct {
+	p          *painter
+	tr         *tracker
+	cfg        ledConfig
+	cfgPath    string
+	cfgStamp   string // размер и время файла правил, по которым он загружен
+	cfgErr     string
+	statusPath string
+}
+
+func stamp(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "-"
+	}
+	return fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+}
+
+// reload перечитывает правила, если файл изменился. Битый файл не применяет: остаются прежние.
+func (d *daemon) reload(force bool) bool {
+	s := stamp(d.cfgPath)
+	if !force && s == d.cfgStamp {
+		return false
+	}
+	d.cfgStamp = s
+	cfg, err := loadConfig(d.cfgPath)
+	if err != nil {
+		d.cfgErr = err.Error()
+		logln("правила %s не прочитаны: %v — работаю по прежним", d.cfgPath, err)
+		return true
+	}
+	d.cfg, d.cfgErr = cfg, ""
+	flashes := 0
+	for _, f := range cfg.Flashes {
+		if f.Effect == "flash" {
+			flashes++
+		}
+	}
+	logln("правила загружены (%s): включено %v, яркость %d%%, сцены %v, вспышки %d, цвета по правилам %d",
+		d.cfgPath, cfg.Enabled, cfg.Brightness, sceneSummary(cfg), flashes, len(cfg.Personas))
+	return true
+}
+
+func sceneSummary(c ledConfig) string {
+	var out []string
+	for _, name := range []string{scIdle, scAlice, scThinking, scSpeaking, scFollow} {
+		out = append(out, name+"="+c.Scenes[name].Effect)
+	}
+	return strings.Join(out, " ")
+}
+
+// apply отдаёт painter вид текущей сцены и записывает состояние для панели.
+func (d *daemon) apply(why string, linger time.Duration) {
+	scene := d.tr.scene()
+	d.p.setPlan(d.cfg.plan(scene, d.tr.rule), linger)
+	logln("сцена %s (%s)", scene, why)
+	d.writeStatus()
+}
+
+func (d *daemon) writeStatus() {
+	if d.statusPath == "" {
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"version": version, "pid": os.Getpid(), "scene": d.tr.scene(), "rule": d.tr.rule,
+		"enabled": d.cfg.Enabled, "config_error": d.cfgErr, "updated": time.Now().UTC().Format(time.RFC3339),
+	})
+	tmp := d.statusPath + ".tmp"
+	if os.WriteFile(tmp, raw, 0644) == nil {
+		os.Rename(tmp, d.statusPath)
+	}
+}
+
+// showPreview выполняет просьбу панели «показать на кольце».
+func (d *daemon) showPreview(pv *preview) {
+	if pv.Flash != nil {
+		logln("предпросмотр: вспышка %s", pv.Flash.Color)
+		d.p.startFlash(d.cfg.makeFlash(*pv.Flash))
+		return
+	}
+	sc := *pv.Scene
+	if sc.Effect == fxRecolor {
+		sc.Effect = fxSolid // анимации Алисы сейчас может не быть — показываем сам цвет
+	}
+	logln("предпросмотр: %s %s на %d с", sc.Effect, sc.Color, pv.Seconds)
+	d.p.preview(d.cfg.sceneLook(sc, ""), time.Duration(pv.Seconds)*time.Second)
 }
 
 func main() {
@@ -542,10 +728,7 @@ func main() {
 
 	logTee = mode != ""
 	if lp := env("QUASAR_LED_LOGFILE", "/data/quasar-bridge/led-painter.log"); lp != "-" {
-		if st, err := os.Stat(lp); err == nil && st.Size() > 256<<10 {
-			os.Rename(lp, lp+".1")
-		}
-		logf, _ = os.OpenFile(lp, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+		openLog(lp)
 	}
 	in, err := openFB(env("QUASAR_LED_FB", "/dev/graphics/fb5"))
 	if err != nil {
@@ -574,16 +757,21 @@ func main() {
 	p := &painter{
 		in:       in,
 		out:      out,
-		r:        float64(envI("QUASAR_LED_R", 11)),
-		g:        float64(envI("QUASAR_LED_G", 218)),
-		b:        float64(envI("QUASAR_LED_B", 81)),
-		fill:     float64(envI("QUASAR_LED_IDLE_PCT", 0)) / 100,
-		fillWait: time.Duration(envI("QUASAR_LED_IDLE_MS", 400)) * time.Millisecond,
 		blDir:    env("QUASAR_LED_BACKLIGHT", "/sys/class/backlight/fb5"),
 		interval: time.Duration(envI("QUASAR_LED_INTERVAL_MS", 8)) * time.Millisecond,
 		wake:     make(chan struct{}, 1),
 		done:     make(chan struct{}),
 	}
+	d := &daemon{
+		p:          p,
+		tr:         &tracker{followWin: followWin},
+		cfgPath:    env("QUASAR_LED_CONFIG", "/data/quasar-bridge/led.json"),
+		statusPath: env("QUASAR_LED_STATUS", "/data/quasar-bridge/led-status.json"),
+	}
+	previewPath := env("QUASAR_LED_PREVIEW", "/data/quasar-bridge/led-preview.json")
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 
 	switch mode {
 	case "-restore":
@@ -595,13 +783,12 @@ func main() {
 		if n <= 0 {
 			n = 5
 		}
-		if p.fill == 0 {
-			p.fill = 0.6
-		}
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		d.cfg = defaultConfig()
+		sc := d.cfg.Scenes[scSpeaking]
+		sc.Effect, sc.Level = fxSolid, 60
 		go p.run()
-		p.set(true, fmt.Sprintf("test %ds", n), 0)
+		logln("test %ds", n)
+		p.preview(d.cfg.sceneLook(sc, ""), time.Duration(n)*time.Second)
 		select {
 		case <-time.After(time.Duration(n) * time.Second):
 		case <-sig:
@@ -617,37 +804,53 @@ func main() {
 	maxTurn := time.Duration(envI("QUASAR_LED_MAX_TURN_S", 180)) * time.Second
 	maxFollow := time.Duration(envI("QUASAR_LED_MAX_FOLLOW_S", 15)) * time.Second
 	linger := time.Duration(envI("QUASAR_LED_LINGER_MS", 400)) * time.Millisecond
-	logln("led-painter %s started: fb %dx1 (%d B/px), цвет %v,%v,%v, заливка в тишине %.0f%%",
-		version, in.n, in.px, p.r, p.g, p.b, p.fill*100)
+	logln("led-painter %s started: fb %dx1 (%d B/px)", version, in.n, in.px)
 	p.checkOwners("старт") // если прошлый экземпляр убили посреди хода
+	os.Remove(previewPath)
+	d.cfg = defaultConfig()
+	d.reload(true)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	go p.run()
+	d.apply("старт", 0)
 	lines := make(chan string, 1024)
 	go follow(env("QUASAR_LED_LOG", "/data/quasar-bridge/bridge.log"), lines)
 
-	tr := &tracker{followWin: followWin}
+	tick := time.NewTicker(250 * time.Millisecond)
 	safety := time.NewTicker(time.Second)
 	for {
 		select {
 		case s := <-sig:
 			logln("signal %v: возвращаю кольцо и выхожу", s)
 			p.stop()
+			os.Remove(d.statusPath)
 			return
 		case <-p.done:
 			return
 		case <-safety.C:
-			if tr.expire(time.Now(), maxTurn, maxFollow) {
-				p.set(false, "safety timeout", 0)
+			if d.tr.expire(time.Now(), maxTurn, maxFollow) {
+				d.apply("safety timeout", 0)
+			}
+		case <-tick.C:
+			if d.reload(false) {
+				d.apply("правила изменились", 0)
+			}
+			if pv := takePreview(previewPath); pv != nil {
+				d.showPreview(pv)
 			}
 		case line := <-lines:
-			if on, why, changed, soft := tr.feed(line, time.Now()); changed {
-				d := time.Duration(0)
-				if soft {
-					d = linger
+			u := d.tr.feed(line, time.Now())
+			if u.changed {
+				hold := time.Duration(0)
+				if u.soft {
+					hold = linger
 				}
-				p.set(on, why, d)
+				d.apply(u.why, hold)
+			}
+			if u.event != "" {
+				if f := d.cfg.flashLook(u.event); f != nil {
+					logln("вспышка %s (%s)", u.event, u.why)
+					p.startFlash(f)
+				}
 			}
 		}
 	}
