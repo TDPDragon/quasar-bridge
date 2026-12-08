@@ -36,6 +36,7 @@ type diagnosticControl struct {
 	QueryBusy     *atomic.Bool
 	YandexQuery   func(context.Context, string, *queryDialog) (string, error)
 	Dialogs       *queryDialogs
+	Ring          *ringControl
 }
 
 func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
@@ -50,6 +51,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	}
 	if control.ChatGPT != nil {
 		control.ChatGPT.register(mux, register, control.Configuration)
+	}
+	if control.Ring != nil {
+		control.Ring.register(register)
 	}
 	register("GET /diagnostics/api/status", func(w http.ResponseWriter, r *http.Request) {
 		state := map[string]any{}

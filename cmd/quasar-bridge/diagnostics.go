@@ -118,6 +118,7 @@ func registerDiagnostics(mux *http.ServeMux, logs *diagnosticLog, status func() 
 		{"/diagnostics/routing.js", "text/javascript; charset=utf-8", routingJS},
 		{"/diagnostics/account.js", "text/javascript; charset=utf-8", accountJS},
 		{"/diagnostics/fork.js", "text/javascript; charset=utf-8", forkJS},
+		{"/diagnostics/ring.js", "text/javascript; charset=utf-8", ringJS},
 		{"/diagnostics/callback.js", "text/javascript; charset=utf-8", callbackJS},
 		{"/diagnostics/theme.js", "text/javascript; charset=utf-8", themeJS},
 		{"/diagnostics/app.css", "text/css; charset=utf-8", diagnosticsCSS},

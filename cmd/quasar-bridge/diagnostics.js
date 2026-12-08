@@ -1,7 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const pageNames = { overview: "Обзор", routing: "Маршрутизация", account: "ChatGPT", settings: "Настройки", fork: "Форк", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
+const pageNames = { overview: "Обзор", routing: "Маршрутизация", account: "ChatGPT", settings: "Настройки", fork: "Форк", ring: "Кольцо", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
 const state = { page: "overview", status: null, config: null, restartRun: "", settings: new Map(), drafts: new Map(), configBusy: false, statusBusy: false, historyBusy: false, airplayBusy: false, queryBusy: false, queryDialog: storedQueryDialog(), queryMessages: [], queryExpired: false };
 function storedQueryDialog() {
   try { return sessionStorage.getItem("quasarBridge.queryDialog") || ""; } catch (_) { return ""; }
@@ -794,6 +794,7 @@ function navigate() {
   document.querySelectorAll(".nav-link").forEach(link => { const active = link.hash === "#" + page; link.classList.toggle("active", active); if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   byId("page-title").textContent = pageNames[page]; document.title = pageNames[page] + " — Quasar Bridge";
   if (page === "settings" || page === "fork") loadConfig();
+  if (page === "ring") loadRing();
   if (page === "routing") loadRouting();
   if (page === "account") loadAccount();
   if (page === "history") loadHistory();
@@ -850,6 +851,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { lo
 setupRouting();
 setupAccount();
 setupFork();
+setupRing();
 restoreChat();
 loadStatus();
 if (location.hash !== "#settings") loadConfig();
