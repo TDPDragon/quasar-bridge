@@ -23,10 +23,11 @@ type RoutingConfig struct {
 	Refusal      RefusalConfig    `json:"refusal"`
 }
 type RoutingRule struct {
-	Name     string       `json:"name"`
-	Route    string       `json:"route"`
-	Disabled bool         `json:"disabled,omitzero"`
-	Match    RoutingMatch `json:"match"`
+	Name         string       `json:"name"`
+	Route        string       `json:"route"`
+	SystemPrompt string       `json:"system_prompt,omitempty"`
+	Disabled     bool         `json:"disabled,omitzero"`
+	Match        RoutingMatch `json:"match"`
 }
 type RoutingMatch struct {
 	WakeWords         []string   `json:"wake_words,omitempty"`
@@ -49,16 +50,18 @@ type RefusalConfig struct {
 	ContainsAny []string `json:"contains_any"`
 }
 type RouteDecision struct {
-	ticket   dialogue.Ticket
-	prepared bool
-	Route    string `json:"route"`
-	Rule     string `json:"rule,omitempty"`
-	Source   string `json:"source"`
+	ticket       dialogue.Ticket
+	prepared     bool
+	SystemPrompt string `json:"-"`
+	Route        string `json:"route"`
+	Rule         string `json:"rule,omitempty"`
+	Source       string `json:"source"`
 }
 type compiledRule struct {
 	musicFromSite     bool // Only the unchanged shipped rule uses semantic music negation.
 	name, route       string
 	wakewordTags      []string
+	systemPrompt      string
 	any, none, prefix []string
 	groups            [][]string
 	regex             *regexp.Regexp
@@ -169,7 +172,9 @@ func DefaultStripPrefixes() []string {
 		"спроси модель",
 	}
 }
-func directRoute(route string) bool { return route == "home" || route == "llm" || route == "yandex" }
+func directRoute(route string) bool {
+	return route == "home" || route == "llm" || route == "yandex" || route == "smarttube"
+}
 func foldTerms(terms []string, refusal bool) ([]string, error) {
 	out := make([]string, len(terms))
 	for i, term := range terms {
@@ -208,11 +213,14 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		if !directRoute(rule.Route) {
 			return fail("invalid route")
 		}
+		if strings.TrimSpace(rule.SystemPrompt) != "" && rule.Route != "llm" {
+			return fail("system_prompt requires llm route")
+		}
 		m := rule.Match
 		if len(m.WakeWords) == 0 && len(m.ContainsAny) == 0 && len(m.ContainsAllGroups) == 0 && len(m.StartsWithAny) == 0 && m.Regex == "" {
 			return fail("at least one positive condition is required")
 		}
-		r := compiledRule{name: rule.Name, route: rule.Route}
+		r := compiledRule{name: rule.Name, route: rule.Route, systemPrompt: strings.TrimSpace(rule.SystemPrompt)}
 		for _, word := range m.WakeWords {
 			if strings.TrimSpace(word) == "" {
 				return fail("wake_words has an empty ID")
@@ -268,48 +276,62 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	p.revision = fmt.Sprintf("%x", hash[:8])
 	return p, nil
 }
-func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
-	lower := strings.ToLower(text)
-	for _, r := range p.rules {
-		if len(r.wakewordTags) > 0 && !slices.Contains(r.wakewordTags, wakewordTag) {
-			continue
+func matchRule(lower, text, wakewordTag string, r compiledRule) bool {
+	if len(r.wakewordTags) > 0 && !slices.Contains(r.wakewordTags, wakewordTag) {
+		return false
+	}
+	if len(r.any) > 0 && !containsOne(lower, r.any) {
+		return false
+	}
+	if r.musicFromSite {
+		if !webaddress.MusicRequest(text) {
+			return false
 		}
-		if len(r.any) > 0 && !containsOne(lower, r.any) {
-			continue
+	} else if containsOne(lower, r.none) {
+		return false
+	}
+	for _, group := range r.groups {
+		if !containsOne(lower, group) {
+			return false
 		}
-		if r.musicFromSite {
-			if !webaddress.MusicRequest(text) {
-				continue
-			}
-		} else if containsOne(lower, r.none) {
-			continue
-		}
-		matched := true
-		for _, group := range r.groups {
-			if !containsOne(lower, group) {
-				matched = false
+	}
+	if len(r.prefix) > 0 {
+		matched := false
+		for _, prefix := range r.prefix {
+			if strings.HasPrefix(lower, prefix) {
+				matched = true
 				break
 			}
 		}
 		if !matched {
+			return false
+		}
+	}
+	if r.regex != nil && !r.regex.MatchString(text) {
+		return false
+	}
+	return true
+}
+
+func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
+	lower := strings.ToLower(text)
+	for _, r := range p.rules {
+		if matchRule(lower, text, wakewordTag, r) {
+			return RouteDecision{Route: r.route, Rule: r.name, Source: "rule", SystemPrompt: r.systemPrompt}, true
+		}
+	}
+	return RouteDecision{}, false
+}
+
+func (p *RoutingPolicy) matchPromptRule(text, wakewordTag string) (RouteDecision, bool) {
+	lower := strings.ToLower(text)
+	for _, r := range p.rules {
+		if r.systemPrompt == "" {
 			continue
 		}
-		if len(r.prefix) > 0 {
-			matched = false
-			for _, prefix := range r.prefix {
-				if strings.HasPrefix(lower, prefix) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
+		if matchRule(lower, text, wakewordTag, r) {
+			return RouteDecision{Route: r.route, Rule: r.name, Source: "rule", SystemPrompt: r.systemPrompt}, true
 		}
-		if r.regex != nil && !r.regex.MatchString(text) {
-			continue
-		}
-		return RouteDecision{Route: r.route, Rule: r.name, Source: "rule"}, true
 	}
 	return RouteDecision{}, false
 }

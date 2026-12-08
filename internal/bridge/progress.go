@@ -117,11 +117,15 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	base := &deferred.TDeferedAliceResponseProto_TBaseResponse{}
 	if last {
 		silentPlayback := n.hasSilentPlayback(p)
-		base.ShouldListen = n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
+		shouldListen := n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
+		if p.route == "smarttube" || p.route == "playback" || p.route == "home" {
+			shouldListen = false
+		}
+		base.ShouldListen = shouldListen
 		if silentPlayback {
 			voice = ""
 		}
-		base.Directives = n.takeSound(p)
+		base.Directives = n.takeDirectives(p)
 	}
 	if text != "" {
 		base.Text = new(text)
@@ -148,6 +152,12 @@ func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) er
 	case <-p.ctx.Done():
 		return p.ctx.Err()
 	case <-p.progressAudioDone:
+	}
+	if text == "" {
+		if n.hasSilentPlayback(p) {
+			_ = n.finishSilentAudio(p)
+		}
+		return n.deferredPart(p, "", "", true)
 	}
 	if n.hasSilentPlayback(p) {
 		if err := n.finishSilentAudio(p); err != nil {

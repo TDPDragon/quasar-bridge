@@ -141,7 +141,7 @@ func main() {
 		return
 	}
 	if *listModels {
-		if err := writeLLMModels(ctx, newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY")), os.Stdout); err != nil {
+		if err := writeLLMModels(ctx, newLLMClient(cfg, cfg.apiKey()), os.Stdout); err != nil {
 			slog.Error("LLM model discovery failed", "error", err)
 			writeLLMProviderError(os.Stderr, err)
 			os.Exit(1)
@@ -168,7 +168,7 @@ func main() {
 		}
 		frame := wire.Decode(data, d)
 		name := frame.Kind()
-		if (name != "opaque" && name != "AsrResult") || count <= 8 || count%100 == 0 {
+		if (name != "opaque" && name != "AsrResult") || count <= 12 || count%20 == 0 || len(data) > 1024 {
 			attrs := []any{"direction", direction, "transport_type", int(kind), "event", name, "bytes", len(data), "count", count}
 			if len(frame.Prefix) == 4 {
 				attrs = append(attrs, "prefix_tag", string(frame.Prefix))
@@ -182,8 +182,12 @@ func main() {
 					attrs = append(attrs, "wait_client_approval", req.GetRequest().GetUniproxyOptions().GetWaitClientApproval())
 				}
 			}
-			if name == "opaque" && count <= 8 {
-				attrs = append(attrs, "framing", wire.Probe(data, d))
+			if name == "opaque" {
+				probe := wire.Probe(data, d)
+				attrs = append(attrs, "stream_be", probe.SmallBE)
+				if count <= 12 {
+					attrs = append(attrs, "framing", probe)
+				}
 			}
 			if name == "opaque" && kind == websocket.MessageText {
 				// Keys only: never emit request values, audio or authentication.
@@ -206,8 +210,9 @@ func main() {
 		}
 	}}
 	logs := new(journal.Writer)
-	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
-	engine := &bridge.Engine{LLM: lc, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
+	lc := newLLMClient(cfg, cfg.apiKey())
+	assistantClient := newAssistantLLMClient(cfg, lc)
+	engine := &bridge.Engine{LLM: bridge.NewStreamClient(lc), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// Recovery is a direct command path, independent of assistant tool settings
 	// and of the availability of either the classifier or the dialogue model.
 	engine.Recovery = func(ctx context.Context, action string) (string, error) {
@@ -261,10 +266,22 @@ func main() {
 			engine.AirPlay = airPlay
 		}
 	}
+	var smartTube *smartTubeControl
+	smartTube, err = newSmartTubeControl(ctx, cfg.SmartTube)
+	if err != nil {
+		slog.Error("SmartTube configuration rejected", "error", err)
+		os.Exit(1)
+	}
+	if smartTube != nil {
+		engine.SmartTube = smartTube
+		if smartTube.cancelPoller != nil {
+			defer smartTube.cancelPoller()
+		}
+	}
 	var musicQueue *assistant.MusicQueue
 	var hc *home.Controller
 	if endpoint := os.Getenv("QUASAR_HOME_MCP_URL"); endpoint != "" {
-		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: lc}
+		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: assistantClient}
 		engine.Home = hc
 	}
 	if cfg.AssistantTools.Enabled {
@@ -303,7 +320,9 @@ func main() {
 			tools.AirPlay = airPlay
 		}
 		engine.Music = tools
-		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+		engine.Assistant = &assistant.Agent{Client: assistantClient, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+	} else if assistantClient != lc {
+		engine.Assistant = bridge.NewStreamClient(assistantClient)
 	}
 	if err := engine.SetRouting(cfg.Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
@@ -351,6 +370,11 @@ func main() {
 	}
 	defer logs.Close()
 	proxy.Journal = logs
+	fkCensor := bridge.NewFkCensorCatalog(cfg.FkCensor)
+	fkCensor.Start(ctx)
+	soundCloud := bridge.NewSoundCloudClient(cfg.SoundCloud)
+	soundCloud.Warm(ctx)
+	fkcBase := resolveFkCensorBaseURL(cfg)
 	if cfg.Mode == "hybrid" {
 		if hc != nil && cfg.HomeWarmArea != "" {
 			warmCtx, warmCancel := context.WithCancel(context.Background())
@@ -370,21 +394,38 @@ func main() {
 			}()
 		}
 
+		ttsReplacer := bridge.NewTTSReplacer(cfg.TTSReplacements)
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
+			n.TTSReplacer = ttsReplacer
+			n.FkCensor = fkCensor
+			n.FkCensorBaseURL = fkcBase
+			n.SoundCloud = soundCloud
 			if cfg.LocalProgress.Enabled {
 				n.ProgressAfter = time.Duration(cfg.LocalProgress.AfterMS) * time.Millisecond
 				n.ProgressInterval = time.Duration(cfg.LocalProgress.IntervalMS) * time.Millisecond
+			}
+			if smartTube != nil {
+				n.OnCloudResponse = func(cctx context.Context, isSmartHome bool) {
+					smartTube.OnSmartHomeCompleted(cctx, isSmartHome)
+				}
 			}
 
 			return n
 		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /debug/speak", bridge.DebugSpeakHandler)
 	if musicQueue != nil {
 		mux.Handle("/music-stream/", musicQueue)
+	}
+	if fkCensor != nil && !fkCensor.Disabled() {
+		mux.Handle("/fkc-audio/", fkCensor)
+	}
+	if soundCloud != nil && !soundCloud.Disabled() {
+		mux.Handle("/sc-audio/", soundCloud)
 	}
 	mcpConfigured := 0
 	if cfg.Mode == "hybrid" && cfg.AssistantTools.Enabled {
@@ -398,7 +439,7 @@ func main() {
 	var panel *diagnosticsListener
 	status := func() map[string]any {
 		state := engine.RoutingStatus()
-		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
+		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "fkcensor_tracks": fkCensor.TrackCount(), "soundcloud_enabled": !soundCloud.Disabled(), "speaker_subscriptions": subscriptions.Snapshot()}
 	}
 	localSpeaker := readSpeakerInfo(*speakerConfig, "/proc/cmdline")
 	panelStatus := func() map[string]any {
@@ -482,12 +523,29 @@ func main() {
 		_ = server.Shutdown(shutdownCtx)
 		_ = panel.Shutdown(shutdownCtx)
 	}()
-	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision)
+	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision, "fkcensor_tracks", fkCensor.TrackCount())
 	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupAirPlay, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("listener failed")
 		os.Exit(1)
 	}
+}
+
+func resolveFkCensorBaseURL(cfg config) string {
+	if cfg.FkCensor.BaseURL != "" {
+		return strings.TrimRight(cfg.FkCensor.BaseURL, "/")
+	}
+	if cfg.AssistantTools.MusicBaseURL != "" {
+		return strings.TrimRight(cfg.AssistantTools.MusicBaseURL, "/")
+	}
+	if base := musicBaseURL(cfg); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	_, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || port == "" {
+		port = "8443"
+	}
+	return "http://127.0.0.1:" + port
 }
 
 // Keep resource cleanup inside the serving call: main may exit after a listener
@@ -526,4 +584,40 @@ func serveBridgeHTTPWithDiagnostics(server *http.Server, cert, key string, clean
 		return server.ServeTLS(listener, cert, key)
 	}
 	return server.Serve(listener)
+}
+
+func newAssistantLLMClient(cfg config, fallback *llm.Client) *llm.Client {
+	if cfg.AssistantBaseURL == "" && cfg.AssistantModel == "" {
+		return fallback
+	}
+	baseURL := cfg.AssistantBaseURL
+	if baseURL == "" {
+		baseURL = cfg.LLMBaseURL
+	}
+	model := cfg.AssistantModel
+	if model == "" {
+		model = cfg.LLMModel
+	}
+	api := cfg.AssistantAPI
+	if api == "" {
+		api = cfg.LLMAPI
+	}
+	apiKey := cfg.AssistantAPIKey
+	if apiKey == "" {
+		apiKey = cfg.apiKey()
+	}
+	chatParams := cfg.AssistantChatParams
+	if chatParams == nil {
+		chatParams = cfg.LLMChatParameters
+	}
+	maxTokens := cfg.AssistantMaxTokens
+	if maxTokens <= 0 {
+		maxTokens = cfg.LLMMaxOutputTokens
+	}
+	return &llm.Client{
+		BaseURL: baseURL, Model: model, APIKey: apiKey,
+		API: api, ReasoningEffort: cfg.LLMReasoningEffort,
+		MaxOutputTokens: maxTokens, HostedTools: cfg.LLMHostedTools,
+		ChatParameters: chatParams,
+	}
 }

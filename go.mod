@@ -22,6 +22,7 @@ require (
 	github.com/grandcat/zeroconf v1.0.0 // indirect
 	github.com/miekg/dns v1.1.59 // indirect
 	github.com/mycophonic/saprobe-alac v1.0.0-rc3.0.20261101182127-4825eef7cbab // indirect
+	github.com/pion/opus v0.1.0 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/skrashevich/go-aac v0.1.1-0.20261014125626-800d9fa00267 // indirect

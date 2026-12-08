@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
+	"os"
 	"quasarbridge/internal/configvoice"
 	"quasarbridge/internal/dialogue"
 	"strings"
@@ -33,12 +35,19 @@ type MusicStarter interface {
 	CanStartMusic(string) bool
 	StartMusic(context.Context, string) (string, error)
 }
+type dialoguePromptEntry struct {
+	prompt string
+	rule   string
+	at     time.Time
+}
+
 type Engine struct {
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
 	SystemPrompt  string
 	Diagnostics   func(context.Context, bool) (string, error)
 	AirPlay       AirPlayController
+	SmartTube     SmartTubeController
 	LLM           Completer
 	Assistant     Completer
 	Home          HomeHandler
@@ -48,10 +57,13 @@ type Engine struct {
 	TTSMarkup     bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
-	StripPrefixes []string
-	dialogueOnce  sync.Once
-	routing       atomic.Pointer[RoutingPolicy]
+	StripPrefixes    []string
+	dialogueOnce     sync.Once
+	dialoguePromptMu sync.Mutex
+	dialoguePrompts  map[string]dialoguePromptEntry
+	routing          atomic.Pointer[RoutingPolicy]
 }
+
 
 func (e *Engine) dialogue() *dialogue.Store {
 	e.dialogueOnce.Do(func() {
@@ -97,6 +109,7 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		if !e.dialogue().Clear(ctx, ticket) {
 			return Resolution{Route: route}, context.Canceled
 		}
+		e.setDialoguePrompt(ctx, ticket, "")
 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
 	}
 	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) {
@@ -104,7 +117,14 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 			return Resolution{Route: route}, context.Canceled
 		}
 		snapshot = dialogue.Snapshot{}
+		e.setDialoguePrompt(ctx, ticket, "")
 	}
+
+	// If switching to music or AirPlay, pause SmartTube silently
+	if route != "smarttube" && e.SmartTube != nil && (route == "music" || route == "airplay") {
+		e.SmartTube.PauseBackground()
+	}
+
 	result := Resolution{Route: route}
 	switch route {
 	case "diagnostics":
@@ -123,6 +143,47 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		answer, err := e.Recovery(ctx, action)
 		if err == nil {
 			reply.SuppressListening(ctx)
+		}
+		result.Answer = answer
+		return result, err
+	case "smarttube":
+		if e.SmartTube == nil {
+			return Resolution{Route: "yandex"}, nil
+		}
+		if decision.Source == "smarttube_search_app" {
+			app, query, _ := e.SmartTube.CanSearchApp(text)
+			answer, err := e.SmartTube.SearchApp(ctx, app, query)
+			if !e.dialogue().Current(ctx, ticket) {
+				return result, context.Canceled
+			}
+			result.Answer = answer
+			return result, err
+		}
+		if decision.Source == "smarttube_launch" {
+			app, _ := e.SmartTube.CanLaunchApp(text)
+			answer, err := e.SmartTube.LaunchApp(ctx, app)
+			if !e.dialogue().Current(ctx, ticket) {
+				return result, context.Canceled
+			}
+			result.Answer = answer
+			return result, err
+		}
+		if decision.Source == "smarttube_play" {
+			query, _ := e.SmartTube.CanPlay(text)
+			answer, err := e.SmartTube.Play(ctx, query)
+			if !e.dialogue().Current(ctx, ticket) {
+				return result, context.Canceled
+			}
+			result.Answer = answer
+			return result, err
+		}
+		action := e.SmartTube.Command(text)
+		if action == "" {
+			return result, errors.New("unknown smarttube control")
+		}
+		answer, err := e.SmartTube.ControlMedia(ctx, action)
+		if !e.dialogue().Current(ctx, ticket) {
+			return result, context.Canceled
 		}
 		result.Answer = answer
 		return result, err
@@ -197,32 +258,97 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		result.Answer = answer
 		return result, err
 	case "llm":
-		return e.Fallback(ctx, text)
+		systemPrompt := decision.SystemPrompt
+		rule := decision.Rule
+		if decision.Source == "dialogue" {
+			if systemPrompt == "" {
+				systemPrompt = e.getDialoguePrompt(ctx)
+			}
+			if rule == "" {
+				rule = e.getDialogueRule(ctx)
+			}
+		}
+		return e.fallbackWithPrompt(ctx, text, systemPrompt, rule, decision.Source != "dialogue")
 	default:
 		return Resolution{Route: "yandex"}, nil
 	}
 }
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
-	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
+	return e.fallbackWithPrompt(ctx, text, "", "", true)
+}
+
+func isToolQuery(rule, text string) bool {
+	if rule == "bridge_updates" || rule == "assistant_readonly" || rule == "music_from_site" {
+		return true
+	}
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "веб-страниц") ||
+		strings.Contains(lower, "обнови") ||
+		strings.Contains(lower, "настройк") ||
+		strings.Contains(lower, "конфигураци") ||
+		strings.Contains(lower, "прочитай данн") ||
+		(strings.Contains(lower, "запрос") && strings.Contains(lower, "нейросет"))
+}
+
+// promptFiles maps a routing rule to an editable prompt file. The file is read
+// on every request, so the persona can be changed live without a restart.
+var promptFiles = map[string]string{
+	"ask_llm_slysh":     "prompts/slysh.txt",
+	"ask_llm_podskazhi": "prompts/podskazhi.txt",
+}
+
+func promptFileForRule(rule string) string { return promptFiles[rule] }
+
+func readPromptFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		slog.Warn("prompt_file_unavailable", "path", path, "err", err)
+		return ""
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		slog.Warn("prompt_file_empty", "path", path)
+	}
+	return text
+}
+
+func (e *Engine) fallbackWithPrompt(ctx context.Context, text, systemPrompt, rule string, persistPrompt bool) (Resolution, error) {
+	if systemPrompt == "" && (strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text)) {
 		text = webaddress.Normalize(text)
 	}
-	r := Resolution{Route: "llm"}
+	r := Resolution{Route: "llm", Rule: rule}
 	if e.LLM == nil && e.Assistant == nil {
 		return r, errors.New("LLM is not configured")
 	}
+	// Claude (Assistant) handles ONLY "подскажи" trigger, its dialogue follow-ups, and assistant tools.
+	// All other voice requests (including "слышь", general questions, classifier, fallback) go to Gemini (LLM).
 	answerer := e.LLM
-	if e.Assistant != nil {
+	if rule == "ask_llm_slysh" {
+		answerer = e.LLM
+	} else if rule == "ask_llm_podskazhi" && e.Assistant != nil {
+		answerer = e.Assistant
+	} else if isToolQuery(rule, text) && e.Assistant != nil {
+		answerer = e.Assistant
+	} else if answerer == nil {
 		answerer = e.Assistant
 	}
 	ctx, snapshot, ticket := e.dialogue().Start(ctx)
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
 	}
-	system := e.SystemPrompt
-	if strings.TrimSpace(system) == "" {
-		system = defaultSystemPrompt
+	prompt := e.SystemPrompt
+	if strings.TrimSpace(prompt) == "" {
+		prompt = defaultSystemPrompt
 	}
-	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
+	if systemPrompt != "" {
+		prompt = systemPrompt
+	}
+	if file := promptFileForRule(rule); file != "" {
+		if live := readPromptFile(file); live != "" {
+			prompt = live
+		}
+	}
+	messages := []llm.Message{{Role: "system", Content: prompt + e.ttsInstructions()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
@@ -234,7 +360,11 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	}); ok {
 		answer, private, err = contextual.CompleteDialogue(ctx, messages, private)
 	} else {
-		answer, err = answerer.Complete(ctx, messages, false)
+		callCtx := ctx
+		if private {
+			callCtx = llm.WithoutHostedTools(callCtx)
+		}
+		answer, err = answerer.Complete(callCtx, messages, false)
 	}
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
@@ -247,7 +377,56 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if !e.dialogue().Commit(ctx, ticket, text, r.Answer, private) {
 		return Resolution{Route: r.Route}, context.Canceled
 	}
+	if persistPrompt {
+		e.setDialogueState(ctx, ticket, systemPrompt, rule)
+	}
 	return r, nil
+}
+
+func (e *Engine) getDialoguePrompt(ctx context.Context) string {
+	speaker := dialogue.SpeakerKey(ctx)
+	e.dialoguePromptMu.Lock()
+	defer e.dialoguePromptMu.Unlock()
+	return e.dialoguePrompts[speaker].prompt
+}
+
+func (e *Engine) getDialogueRule(ctx context.Context) string {
+	speaker := dialogue.SpeakerKey(ctx)
+	e.dialoguePromptMu.Lock()
+	defer e.dialoguePromptMu.Unlock()
+	return e.dialoguePrompts[speaker].rule
+}
+
+func (e *Engine) setDialoguePrompt(ctx context.Context, ticket dialogue.Ticket, prompt string) {
+	e.setDialogueState(ctx, ticket, prompt, "")
+}
+
+func (e *Engine) setDialogueState(ctx context.Context, ticket dialogue.Ticket, prompt, rule string) {
+	speaker := dialogue.SpeakerKey(ctx)
+	e.dialoguePromptMu.Lock()
+	defer e.dialoguePromptMu.Unlock()
+	if !e.dialogue().Current(ctx, ticket) {
+		return
+	}
+	if prompt == "" && rule == "" {
+		delete(e.dialoguePrompts, speaker)
+		return
+	}
+	if e.dialoguePrompts == nil {
+		e.dialoguePrompts = make(map[string]dialoguePromptEntry)
+	} else if _, exists := e.dialoguePrompts[speaker]; !exists && len(e.dialoguePrompts) >= 128 {
+		var oldest string
+		var oldestAt time.Time
+		for k, v := range e.dialoguePrompts {
+			if oldestAt.IsZero() || v.at.Before(oldestAt) {
+				oldest, oldestAt = k, v.at
+			}
+		}
+		if oldest != "" {
+			delete(e.dialoguePrompts, oldest)
+		}
+	}
+	e.dialoguePrompts[speaker] = dialoguePromptEntry{prompt: prompt, rule: rule, at: time.Now()}
 }
 func containsOne(text string, needles []string) bool {
 	for _, s := range needles {
@@ -325,13 +504,30 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if dialogue.IsReset(text) {
 		return RouteDecision{Route: "llm", Source: "dialogue_reset"}
 	}
+	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+	if d, ok := p.matchPromptRule(text, wakewordTag); ok {
+		return d
+	}
 	if controller, ok := e.AirPlay.(AirPlayMediaController); ok && airPlayMediaCommand(text) != "" && controller.Active(ctx) {
 		return RouteDecision{Route: "airplay", Source: "airplay_media"}
+	}
+	if e.SmartTube != nil {
+		if _, _, ok := e.SmartTube.CanSearchApp(text); ok {
+			return RouteDecision{Route: "smarttube", Source: "smarttube_search_app"}
+		}
+		if _, ok := e.SmartTube.CanLaunchApp(text); ok {
+			return RouteDecision{Route: "smarttube", Source: "smarttube_launch"}
+		}
+		if _, ok := e.SmartTube.CanPlay(text); ok {
+			return RouteDecision{Route: "smarttube", Source: "smarttube_play"}
+		}
+		if action := e.SmartTube.Command(text); action != "" && e.SmartTube.Active(ctx) {
+			return RouteDecision{Route: "smarttube", Source: "smarttube_media"}
+		}
 	}
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
 		return RouteDecision{Route: "playback", Source: "playback"}
 	}
-	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	if d, ok := p.match(text, wakewordTag); ok {
 		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
 			d.Route = "music"
@@ -339,7 +535,12 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return d
 	}
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
-		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
+		d := RouteDecision{Route: snapshot.Route, Source: "dialogue"}
+		if d.Route == "llm" {
+			d.Rule = e.getDialogueRule(ctx)
+			d.SystemPrompt = e.getDialoguePrompt(ctx)
+		}
+		return d
 	}
 	if !p.classifierEnabled {
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}

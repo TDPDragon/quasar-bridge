@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -30,9 +32,12 @@ type diagnosticsConfig struct {
 }
 
 type config struct {
-	AirPlay            airPlayConfig        `json:"airplay"`
-	Diagnostics        diagnosticsConfig    `json:"diagnostics"`
-	DialogueContext    dialogue.Config      `json:"dialogue_context"`
+	AirPlay            airPlayConfig           `json:"airplay"`
+	Diagnostics        diagnosticsConfig       `json:"diagnostics"`
+	SmartTube          smartTubeConfig         `json:"smarttube"`
+	FkCensor           bridge.FkCensorConfig   `json:"fkcensor"`
+	SoundCloud         bridge.SoundCloudConfig `json:"soundcloud"`
+	DialogueContext    dialogue.Config         `json:"dialogue_context"`
 	LocalProgress      progressConfig       `json:"local_progress"`
 	AssistantTools     assistant.Config     `json:"assistant_tools"`
 	ConversationLog    journal.Config       `json:"conversation_log"`
@@ -42,20 +47,63 @@ type config struct {
 	TLSKey             string               `json:"tls_key"`
 	AllowedIPs         []string             `json:"allowed_ips"`
 	Mode               string               `json:"mode"`
-	LLMBaseURL         string               `json:"llm_base_url"`
+	LLMConfigFile      string               `json:"llm_config_file,omitempty"`
+	LLMBaseURL         string               `json:"llm_base_url,omitempty"`
 	LLMSystemPrompt    string               `json:"llm_system_prompt,omitempty"`
-	LLMModel           string               `json:"llm_model"`
-	LLMAPI             string               `json:"llm_api"`
-	LLMChatGPTAuthFile string               `json:"llm_chatgpt_auth_file"`
-	LLMReasoningEffort string               `json:"llm_reasoning_effort"`
-	LLMMaxOutputTokens int                  `json:"llm_max_output_tokens"`
-	LLMHostedTools     []string             `json:"llm_hosted_tools"`
-	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
+	LLMModel           string               `json:"llm_model,omitempty"`
+	LLMAPI             string               `json:"llm_api,omitempty"`
+	LLMAPIKey          string               `json:"llm_api_key,omitempty"`
+	LLMChatGPTAuthFile string               `json:"llm_chatgpt_auth_file,omitempty"`
+	LLMReasoningEffort string               `json:"llm_reasoning_effort,omitempty"`
+	LLMMaxOutputTokens int                  `json:"llm_max_output_tokens,omitempty"`
+	LLMHostedTools     []string             `json:"llm_hosted_tools,omitempty"`
+	LLMChatParameters  map[string]any       `json:"llm_chat_parameters,omitempty"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
+	AssistantBaseURL   string               `json:"assistant_base_url,omitempty"`
+	AssistantModel     string               `json:"assistant_model,omitempty"`
+	AssistantAPI       string               `json:"assistant_api,omitempty"`
+	AssistantAPIKey    string               `json:"assistant_api_key,omitempty"`
+	AssistantChatParams map[string]any      `json:"assistant_chat_parameters,omitempty"`
+	AssistantMaxTokens int                  `json:"assistant_max_output_tokens,omitempty"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
+	TTSReplacements    map[string]string    `json:"tts_replacements,omitempty"`
 	Routing            bridge.RoutingConfig `json:"routing"`
+}
+
+type llmFileConfig struct {
+	BaseURL         string         `json:"base_url,omitempty"`
+	LLMBaseURL      string         `json:"llm_base_url,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	LLMModel        string         `json:"llm_model,omitempty"`
+	API             string         `json:"api,omitempty"`
+	LLMAPI          string         `json:"llm_api,omitempty"`
+	APIKey          string         `json:"api_key,omitempty"`
+	LLMAPIKey       string         `json:"llm_api_key,omitempty"`
+	ChatGPTAuthFile string         `json:"chatgpt_auth_file,omitempty"`
+	LLMChatGPTAuth  string         `json:"llm_chatgpt_auth_file,omitempty"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	LLMReasoning    string         `json:"llm_reasoning_effort,omitempty"`
+	MaxOutputTokens int            `json:"max_output_tokens,omitempty"`
+	LLMMaxTokens    int            `json:"llm_max_output_tokens,omitempty"`
+	HostedTools     []string       `json:"hosted_tools,omitempty"`
+	LLMHostedTools  []string       `json:"llm_hosted_tools,omitempty"`
+	ChatParameters  map[string]any `json:"chat_parameters,omitempty"`
+	LLMChatParams   map[string]any `json:"llm_chat_parameters,omitempty"`
+	AssistantBaseURL string         `json:"assistant_base_url,omitempty"`
+	AssistantModel   string         `json:"assistant_model,omitempty"`
+	AssistantAPI     string         `json:"assistant_api,omitempty"`
+	AssistantAPIKey  string         `json:"assistant_api_key,omitempty"`
+	AssistantChatParams map[string]any `json:"assistant_chat_parameters,omitempty"`
+	AssistantMaxTokens int          `json:"assistant_max_output_tokens,omitempty"`
+}
+
+func (c config) apiKey() string {
+	if c.LLMAPIKey != "" {
+		return c.LLMAPIKey
+	}
+	return os.Getenv("QUASAR_LLM_API_KEY")
 }
 
 func readConfig(path string) (config, error) {
@@ -69,13 +117,106 @@ func readConfigForCommand(path string, modelOptional bool) (config, error) {
 	if err != nil {
 		return config{}, errors.New("cannot read configuration file")
 	}
-	return parseConfig(raw, modelOptional)
+	return parseConfigWithDir(raw, filepath.Dir(path), modelOptional)
 }
 
 func parseConfig(raw []byte, modelOptional bool) (config, error) {
+	return parseConfigWithDir(raw, ".", modelOptional)
+}
+
+func parseConfigWithDir(raw []byte, dir string, modelOptional bool) (config, error) {
 	cfg := config{Diagnostics: diagnosticsConfig{Port: 2704}, DialogueContext: dialogue.DefaultConfig(), Routing: bridge.DefaultRoutingConfig(), ConversationLog: journal.DefaultConfig(), AssistantTools: assistant.DefaultConfig(), LocalProgress: progressConfig{AfterMS: 2000, IntervalMS: 4000}, LLMAPI: "chat_completions", LLMMaxOutputTokens: 4096, ListenAfterReply: true, LLMStripPrefixes: bridge.DefaultStripPrefixes(), LLMTTSMarkup: true}
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil {
 		return cfg, errors.New("invalid configuration JSON")
+	}
+	if value, ok := os.LookupEnv("QUASAR_LLM_CONFIG_FILE"); ok {
+		cfg.LLMConfigFile = value
+	}
+	if cfg.LLMConfigFile != "" {
+		llmPath := cfg.LLMConfigFile
+		if !filepath.IsAbs(llmPath) {
+			llmPath = filepath.Join(dir, llmPath)
+		}
+		llmRaw, err := os.ReadFile(llmPath)
+		if err != nil {
+			return cfg, fmt.Errorf("cannot read LLM configuration file: %w", err)
+		}
+		var lcfg llmFileConfig
+		if json.Unmarshal(llmRaw, &lcfg, json.RejectUnknownMembers(true)) != nil {
+			return cfg, errors.New("invalid LLM configuration JSON")
+		}
+		if lcfg.BaseURL != "" {
+			cfg.LLMBaseURL = lcfg.BaseURL
+		}
+		if lcfg.LLMBaseURL != "" {
+			cfg.LLMBaseURL = lcfg.LLMBaseURL
+		}
+		if lcfg.Model != "" {
+			cfg.LLMModel = lcfg.Model
+		}
+		if lcfg.LLMModel != "" {
+			cfg.LLMModel = lcfg.LLMModel
+		}
+		if lcfg.API != "" {
+			cfg.LLMAPI = lcfg.API
+		}
+		if lcfg.LLMAPI != "" {
+			cfg.LLMAPI = lcfg.LLMAPI
+		}
+		if lcfg.APIKey != "" {
+			cfg.LLMAPIKey = lcfg.APIKey
+		}
+		if lcfg.LLMAPIKey != "" {
+			cfg.LLMAPIKey = lcfg.LLMAPIKey
+		}
+		if lcfg.ChatGPTAuthFile != "" {
+			cfg.LLMChatGPTAuthFile = lcfg.ChatGPTAuthFile
+		}
+		if lcfg.LLMChatGPTAuth != "" {
+			cfg.LLMChatGPTAuthFile = lcfg.LLMChatGPTAuth
+		}
+		if lcfg.ReasoningEffort != "" {
+			cfg.LLMReasoningEffort = lcfg.ReasoningEffort
+		}
+		if lcfg.LLMReasoning != "" {
+			cfg.LLMReasoningEffort = lcfg.LLMReasoning
+		}
+		if lcfg.MaxOutputTokens > 0 {
+			cfg.LLMMaxOutputTokens = lcfg.MaxOutputTokens
+		}
+		if lcfg.LLMMaxTokens > 0 {
+			cfg.LLMMaxOutputTokens = lcfg.LLMMaxTokens
+		}
+		if len(lcfg.HostedTools) > 0 {
+			cfg.LLMHostedTools = lcfg.HostedTools
+		}
+		if len(lcfg.LLMHostedTools) > 0 {
+			cfg.LLMHostedTools = lcfg.LLMHostedTools
+		}
+		if len(lcfg.ChatParameters) > 0 {
+			cfg.LLMChatParameters = lcfg.ChatParameters
+		}
+		if len(lcfg.LLMChatParams) > 0 {
+			cfg.LLMChatParameters = lcfg.LLMChatParams
+		}
+		if lcfg.AssistantBaseURL != "" {
+			cfg.AssistantBaseURL = lcfg.AssistantBaseURL
+		}
+		if lcfg.AssistantModel != "" {
+			cfg.AssistantModel = lcfg.AssistantModel
+		}
+		if lcfg.AssistantAPI != "" {
+			cfg.AssistantAPI = lcfg.AssistantAPI
+		}
+		if lcfg.AssistantAPIKey != "" {
+			cfg.AssistantAPIKey = lcfg.AssistantAPIKey
+		}
+		if len(lcfg.AssistantChatParams) > 0 {
+			cfg.AssistantChatParams = lcfg.AssistantChatParams
+		}
+		if lcfg.AssistantMaxTokens > 0 {
+			cfg.AssistantMaxTokens = lcfg.AssistantMaxTokens
+		}
 	}
 	for name, target := range map[string]*string{
 		"QUASAR_LISTEN": &cfg.Listen, "QUASAR_UPSTREAM": &cfg.Upstream,
@@ -85,6 +226,12 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
 		"QUASAR_LLM_API": &cfg.LLMAPI, "QUASAR_LLM_REASONING_EFFORT": &cfg.LLMReasoningEffort,
 		"QUASAR_LLM_CHATGPT_AUTH_FILE": &cfg.LLMChatGPTAuthFile,
+		"QUASAR_ASSISTANT_LLM_BASE_URL": &cfg.AssistantBaseURL,
+		"QUASAR_ASSISTANT_LLM_MODEL":    &cfg.AssistantModel,
+		"QUASAR_ASSISTANT_LLM_API":      &cfg.AssistantAPI,
+		"QUASAR_FKCENSOR_LIST_URL":      &cfg.FkCensor.ListURL,
+		"QUASAR_FKCENSOR_BASE_URL":      &cfg.FkCensor.BaseURL,
+		"QUASAR_SOUNDCLOUD_CLIENT_ID":   &cfg.SoundCloud.ClientID,
 	} {
 		if value, ok := os.LookupEnv(name); ok {
 			*target = value
@@ -96,6 +243,20 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if !strings.HasPrefix(strings.TrimSpace(value), "{") || json.Unmarshal([]byte(value), &cfg.LLMChatParameters) != nil {
 			return cfg, errors.New("QUASAR_LLM_CHAT_PARAMETERS must be a JSON object")
 		}
+	}
+	if value, ok := os.LookupEnv("QUASAR_FKCENSOR_DISABLED"); ok {
+		low := strings.ToLower(strings.TrimSpace(value))
+		cfg.FkCensor.Disabled = low == "1" || low == "true" || low == "yes" || low == "on"
+	}
+	if value, ok := os.LookupEnv("QUASAR_SOUNDCLOUD_DISABLED"); ok {
+		low := strings.ToLower(strings.TrimSpace(value))
+		cfg.SoundCloud.Disabled = low == "1" || low == "true" || low == "yes" || low == "on"
+	}
+	if value, ok := os.LookupEnv("QUASAR_LLM_API_KEY"); ok && value != "" && cfg.LLMAPIKey == "" {
+		cfg.LLMAPIKey = value
+	}
+	if value, ok := os.LookupEnv("QUASAR_ASSISTANT_LLM_API_KEY"); ok && value != "" && cfg.AssistantAPIKey == "" {
+		cfg.AssistantAPIKey = value
 	}
 	if value, ok := os.LookupEnv("QUASAR_ALLOWED_IPS"); ok {
 		cfg.AllowedIPs = nil
@@ -199,6 +360,17 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.LLMBaseURL != "" && !validEndpoint(cfg.LLMBaseURL, "http", "https") {
 		return cfg, errors.New("invalid LLM URL")
 	}
+	if cfg.AssistantBaseURL != "" && !validEndpoint(cfg.AssistantBaseURL, "http", "https") {
+		return cfg, errors.New("invalid assistant LLM URL")
+	}
+	if cfg.AssistantAPI != "" && cfg.AssistantAPI != "chat_completions" && cfg.AssistantAPI != "responses" && cfg.AssistantAPI != "chatgpt" {
+		return cfg, errors.New("assistant_api must be chat_completions, responses or chatgpt")
+	}
+	if len(cfg.AssistantChatParams) > 0 {
+		if err := llm.ValidateChatParameters(cfg.AssistantChatParams); err != nil {
+			return cfg, err
+		}
+	}
 	if cfg.Mode == "hybrid" {
 		if cfg.LLMBaseURL == "" || (!modelOptional && cfg.LLMModel == "") {
 			return cfg, errors.New("hybrid mode requires LLM URL and model")
@@ -223,11 +395,25 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	cfg.AirPlay.defaults()
+	cfg.SmartTube.defaults()
+	cfg.FkCensor.Defaults()
+	if err := cfg.FkCensor.Validate(); err != nil {
+		return cfg, err
+	}
+	cfg.SoundCloud.Defaults()
+	if err := cfg.SoundCloud.Validate(); err != nil {
+		return cfg, err
+	}
 	if _, err := cfg.AirPlay.receiverConfig(); err != nil {
 		return cfg, err
 	}
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {
 		return cfg, err
+	}
+	for k, v := range cfg.TTSReplacements {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return cfg, errors.New("tts_replacements entries must be non-empty")
+		}
 	}
 	return cfg, nil
 }

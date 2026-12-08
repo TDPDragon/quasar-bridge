@@ -87,7 +87,7 @@ func TestAutomaticWhisperJoinsSpeechSegments(t *testing.T) {
 	p := &nativeRequest{ctx: ctx, cancel: cancel, expires: time.NewTimer(time.Hour), id: "auto-whisper", ttsID: "auto-whisper-tts", inputWhisper: true}
 	n.requests[p.id] = p
 	n.tts[p.ttsID] = p
-	if err := n.reply(p, Resolution{Route: "llm", Answer: "Готово."}); err != nil {
+	if err := n.replyResult(p, Resolution{Route: "llm", Answer: "Готово."}); err != nil {
 		t.Fatal(err)
 	}
 	generated := nextSoundFrame(t, up).Client.GetEvent()
