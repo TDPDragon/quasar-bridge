@@ -689,6 +689,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 						}
 						if err != nil {
 							n.discardSound(p)
+							slog.Warn("native_llm_failed", "request", requestTag(p.id), "error", err)
 							result.Answer = "Сейчас не получилось получить ответ локальной модели."
 						}
 						_ = n.sendCancel(p.ctx, p.id)
@@ -727,6 +728,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 					}
 					if err != nil {
 						n.discardSound(p)
+						slog.Warn("native_llm_failed", "request", requestTag(p.id), "error", err)
 						result.Answer = "Сейчас не получилось получить ответ локальной модели."
 					}
 					_ = n.sendCancel(p.ctx, p.id)
@@ -971,6 +973,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				result.Answer = "Не удалось включить музыку с этой страницы."
 			} else {
 				result.Route = "llm"
+				slog.Warn("native_llm_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Сейчас не получилось получить ответ локальной модели."
 			}
 		}
