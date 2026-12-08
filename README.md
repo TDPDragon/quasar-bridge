@@ -1,3 +1,5 @@
+> **Форк для Яндекс Станции Макс.** Отличия от исходного проекта, вкладка «Форк» в панели, подсветка кольца и инструкции описаны в [station-max/README.md](station-max/README.md).
+
 [![Лицензия: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.27.3-00ADD8.svg)](go.mod)
 [![Платформа](https://img.shields.io/badge/platform-Yandex%20Station%20ARM64%20%7C%20ARMv7-ffcc00.svg)](#что-понадобится)
