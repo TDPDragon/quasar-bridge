@@ -19,6 +19,8 @@
 | Журнал сбоев модели | Причина фразы «не получилось получить ответ локальной модели» пишется в журнал как `native_llm_failed`. | Всегда |
 | Перезапуск из панели через сторож | Кнопка «Перезапустить Bridge» работает при установке со сторожем. | `QUASAR_SUPERVISED_RESTART=1` |
 | Подсветка кольца | Отдельная программа `led-painter` красит кольцо по правилам: для каждого момента разговора свой вид из градиента, формы и движения. По умолчанию малахитовый, пока отвечает модель. | Панель, вкладка «Кольцо»; [led-painter](led-painter), [инструкция](docs/LED-RING-GUIDE.md) |
+| Простой порт для аудио при TLS | Если включён TLS (`tls_cert`), основной порт принимает только TLS. Плеер колонки и проверки `busybox wget` берут треки FkCensor, SoundCloud и `/healthz` по простому http на отдельном адресе только для 127.0.0.1. Голосовой сокет и панель там не открываются. | `media_listen`, например `127.0.0.1:8444` |
+| Проверка сертификата | `-check-config` открывает `tls_cert` и `tls_key` и отказывает, если их нет или они не подходят друг к другу. | Всегда |
 
 ## Вкладка «Форк» в веб-панели
 
@@ -43,12 +45,12 @@ ssh -f -N -p 2222 -L 127.0.0.1:2704:127.0.0.1:2704 root@<IP_КОЛОНКИ>
 ## Сборка
 
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X quasarbridge/internal/update.Version=v0.8.2-maxfork.4" -o quasar-bridge ./cmd/quasar-bridge
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X quasarbridge/internal/update.Version=v0.8.2-maxfork.5" -o quasar-bridge ./cmd/quasar-bridge
 ```
 
 Нужен Go 1.27 или новее.
 
-Три теста в `cmd/quasar-bridge` падают и в форке без этих правок: `TestMilestoneQueryPromptsSoundMarkup`, `TestConfiguredPromptsProcess`, `TestQuerySoundProcess`. Причина в том, что форк отправляет обычные вопросы модели без инструментов.
+Три теста в `cmd/quasar-bridge` падают и в форке без этих правок: `TestMilestoneQueryPromptsSoundMarkup`, `TestConfiguredPromptsProcess`, `TestQuerySoundProcess`. Причина в том, что форк отправляет обычные вопросы модели без инструментов. Ещё два падают в `internal/bridge`: `TestMilestoneWakewordPromptsWhisper` и `TestSlowLocalRequestUsesDeferredResponses`, тоже с `v0.8.2-maxfork.4`.
 
 ## Установка на Станции Макс
 

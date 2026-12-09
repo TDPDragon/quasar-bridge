@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -45,6 +46,11 @@ type config struct {
 	Upstream           string               `json:"upstream"`
 	TLSCert            string               `json:"tls_cert"`
 	TLSKey             string               `json:"tls_key"`
+	// MediaListen is an optional plain-HTTP loopback listener for local audio
+	// (/fkc-audio/, /sc-audio/, /music-stream/) and /healthz. With tls_cert set
+	// the main listener is TLS-only, and the speaker player and busybox health
+	// checks cannot use it.
+	MediaListen        string               `json:"media_listen,omitempty"`
 	AllowedIPs         []string             `json:"allowed_ips"`
 	Mode               string               `json:"mode"`
 	LLMConfigFile      string               `json:"llm_config_file,omitempty"`
@@ -220,7 +226,7 @@ func parseConfigWithDir(raw []byte, dir string, modelOptional bool) (config, err
 	}
 	for name, target := range map[string]*string{
 		"QUASAR_LISTEN": &cfg.Listen, "QUASAR_UPSTREAM": &cfg.Upstream,
-		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey,
+		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey, "QUASAR_MEDIA_LISTEN": &cfg.MediaListen,
 		"QUASAR_MODE": &cfg.Mode, "QUASAR_LLM_BASE_URL": &cfg.LLMBaseURL,
 		"QUASAR_LLM_SYSTEM_PROMPT": &cfg.LLMSystemPrompt,
 		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
@@ -352,6 +358,11 @@ func parseConfigWithDir(raw []byte, dir string, modelOptional bool) (config, err
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return cfg, errors.New("TLS certificate and key must be set together")
 	}
+	if cfg.MediaListen != "" {
+		if err := validMediaListen(cfg.MediaListen, cfg.Listen); err != nil {
+			return cfg, err
+		}
+	}
 	for _, ip := range cfg.AllowedIPs {
 		if _, err := netip.ParseAddr(ip); err != nil {
 			return cfg, errors.New("allowed_ips must contain IP addresses")
@@ -431,4 +442,35 @@ func validEndpoint(raw string, schemes ...string) bool {
 		}
 	}
 	return false
+}
+
+// validMediaListen accepts only a loopback host:port that differs from the
+// main listener: the media port is plain HTTP and must not leave the speaker.
+func validMediaListen(media, listen string) error {
+	host, port, err := net.SplitHostPort(media)
+	if err != nil || port == "" {
+		return errors.New("media_listen must include host and port")
+	}
+	if ip, err := netip.ParseAddr(host); host != "localhost" && (err != nil || !ip.IsLoopback()) {
+		return errors.New("media_listen must be a loopback address")
+	}
+	if _, listenPort, err := net.SplitHostPort(listen); err == nil && listenPort == port {
+		if listenHost, _, _ := net.SplitHostPort(listen); listenHost == "" || listenHost == host || listenHost == "0.0.0.0" || listenHost == "::" {
+			return errors.New("media_listen must use a different port than listen")
+		}
+	}
+	return nil
+}
+
+// checkTLSFiles loads the configured key pair. readConfig does not do this,
+// so example configs stay valid on machines without the files; -check-config
+// does, so a typo in tls_cert is caught before the TLS-only restart.
+func checkTLSFiles(cfg config) error {
+	if cfg.TLSCert == "" {
+		return nil
+	}
+	if _, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey); err != nil {
+		return fmt.Errorf("cannot load TLS certificate and key: %w", err)
+	}
+	return nil
 }

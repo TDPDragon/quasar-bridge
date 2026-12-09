@@ -102,6 +102,10 @@ func main() {
 		os.Exit(2)
 	}
 	if *validate {
+		if err := checkTLSFiles(cfg); err != nil {
+			slog.Error("configuration rejected", "error", err)
+			os.Exit(1)
+		}
 		fmt.Println("configuration is valid")
 		return
 	}
@@ -417,15 +421,19 @@ func main() {
 		}
 	}
 	mux := http.NewServeMux()
+	mediaMux := http.NewServeMux()
 	mux.HandleFunc("GET /debug/speak", bridge.DebugSpeakHandler)
 	if musicQueue != nil {
 		mux.Handle("/music-stream/", musicQueue)
+		mediaMux.Handle("/music-stream/", musicQueue)
 	}
 	if fkCensor != nil && !fkCensor.Disabled() {
 		mux.Handle("/fkc-audio/", fkCensor)
+		mediaMux.Handle("/fkc-audio/", fkCensor)
 	}
 	if soundCloud != nil && !soundCloud.Disabled() {
 		mux.Handle("/sc-audio/", soundCloud)
+		mediaMux.Handle("/sc-audio/", soundCloud)
 	}
 	mcpConfigured := 0
 	if cfg.Mode == "hybrid" && cfg.AssistantTools.Enabled {
@@ -469,11 +477,13 @@ func main() {
 	}))
 	panel = newDiagnosticsListener(cfg.Diagnostics.Port, panelMux)
 	configuration.applyDiagnostics = panel.SetNetworkAccess
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	healthz := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		data, _ := json.Marshal(status())
 		_, _ = w.Write(data)
-	})
+	}
+	mux.HandleFunc("GET /healthz", healthz)
+	mediaMux.HandleFunc("GET /healthz", healthz)
 	mux.Handle("/uni.ws", proxy)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(cfg.AllowedIPs) > 0 {
@@ -524,6 +534,12 @@ func main() {
 		_ = server.Shutdown(shutdownCtx)
 		_ = panel.Shutdown(shutdownCtx)
 	}()
+	if cfg.MediaListen != "" {
+		media := startMediaListener(ctx, cfg.MediaListen, mediaMux)
+		if media != nil {
+			defer media.Close()
+		}
+	}
 	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision, "fkcensor_tracks", fkCensor.TrackCount())
 	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupAirPlay, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {

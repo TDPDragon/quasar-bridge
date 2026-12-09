@@ -11,6 +11,9 @@ func musicBaseURL(cfg config) string {
 	if cfg.AssistantTools.MusicBaseURL != "" {
 		return cfg.AssistantTools.MusicBaseURL
 	}
+	if cfg.MediaListen != "" {
+		return "http://" + cfg.MediaListen
+	}
 	if cfg.TLSCert != "" {
 		return ""
 	}
