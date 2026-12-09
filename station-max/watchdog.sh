@@ -11,7 +11,22 @@ log() { echo "$(date '+%F %T') $*" >> $LOG; }
 OLDPID="$(cat $D/watchdog.pid 2>/dev/null)"
 if [ -n "$OLDPID" ] && [ "$OLDPID" != "$$" ] && tr '\0' ' ' < "/proc/$OLDPID/cmdline" 2>/dev/null | grep -q watchdog.sh; then exit 0; fi
 echo $$ > $D/watchdog.pid
-healthy() { $BB wget -q -O /dev/null -T 3 http://127.0.0.1:8443/healthz 2>/dev/null; }
+# С Guard порт 8443 только TLS, а busybox wget https не умеет. maxfork.5 отдаёт /healthz
+# ещё и по простому http на media_listen (127.0.0.1:8444); без TLS отвечает и сам 8443.
+healthy() {
+    $BB wget -q -O /dev/null -T 3 http://127.0.0.1:8444/healthz 2>/dev/null && return 0
+    $BB wget -q -O /dev/null -T 3 http://127.0.0.1:8443/healthz 2>/dev/null
+}
+# Quasar Guard: CA Алисы + iptables-перенаправление на Bridge. Свой flock, второй экземпляр выйдет.
+# Выключатель: touch $D/guard.disabled (сам Guard при этом не гасится — см. GUARD-DEPLOY.md, откат).
+GUARD=$D/bin/quasar-guard
+guard_wanted() { [ -x $GUARD ] && [ ! -f $D/guard.disabled ]; }
+start_guard() {
+    pidof quasar-guard >/dev/null && return
+    mkdir -p $D/logs
+    log "guard not running, starting"
+    ( cd $D && $BB setsid $GUARD -bootstrap </dev/null >> $D/logs/guard.log 2>&1 & )
+}
 on_bridge() { grep -q '127.0.0.1:8443/uni.ws' "$UC" 2>/dev/null; }
 start_bridge() {
     [ -f $D/enabled ] && [ -x /odm/bin/quasar-bridge ] || return
@@ -69,5 +84,6 @@ while :; do
         fi
     fi
     if painter_wanted; then start_painter; else stop_painter; ring_guard; fi
+    guard_wanted && start_guard
     sleep 10
 done
