@@ -28,5 +28,7 @@ CGO_ENABLED=0 go build -trimpath -o "$out/quasar-bridge" ./cmd/quasar-bridge
 )
 ```
 
+Снимки вкладок форка «Форк» и «Кольцо» (`web-panel-fork.png`, `web-panel-ring.png`, `web-panel-ring-dark.png`) снимает отдельный сценарий `fork.mjs` с тем же бинарником. Состояние led-painter в нём подставное, потому что вне колонки он не работает. Вместо скачанного Chromium можно взять установленный Chrome: `PLAYWRIGHT_CHANNEL=chrome node fork.mjs "$out/quasar-bridge" "$out/screenshots"`.
+
 Для обновления README скачайте артефакт и проверьте изображения перед
 заменой файлов в `docs/images/`. Workflow не коммитит результаты.
