@@ -275,6 +275,12 @@ func (c *screenControl) observeClient(frame wire.Frame) {
 		return
 	}
 	if update := e.GetCapabilityUpdateState(); update != nil {
+		// Which states the speaker reports on its own (music, timers, alarms…).
+		kind := update.GetAnyCapability().GetCapabilityType().String()
+		if update.GetCapability() != nil {
+			kind = update.GetCapability().GetTypeUrl()
+		}
+		slog.Info("screen_capability_update", "kind", kind, "bytes", proto.Size(update))
 		c.animationCapability(update.GetCapability(), update.GetAnyCapability())
 		var q screenQuiet
 		if quietPart(update.GetCapability(), nil, &q) || quietPart(nil, update.GetAnyCapability(), &q) {
@@ -288,6 +294,7 @@ func (c *screenControl) observeClient(frame wire.Frame) {
 	if req == nil {
 		return
 	}
+	c.activityFromRequest(req, time.Now())
 	env := req.GetRequest().GetEnvironmentState()
 	if raw := req.GetRequest().GetEnvironmentStateRaw(); len(raw) > 0 {
 		env = new(environment.TEnvironmentState)

@@ -119,6 +119,8 @@ type screenConfig struct {
 	Clock   screenClock    `json:"clock"`
 	Screen  string         `json:"screen,omitzero"`
 	Picture *screenPicture `json:"picture,omitzero"`
+	// Scenarios: music / timer → yandex | clock | off (screen_scenes.go).
+	Scenarios map[string]string `json:"scenarios,omitzero"`
 }
 
 type screenPreview struct {
@@ -231,6 +233,14 @@ func (c screenConfig) normalize() (screenConfig, error) {
 	}
 	if c.Level < 1 || c.Level > 100 {
 		return c, errors.New("screen level is 1 to 100")
+	}
+	for name, mode := range c.Scenarios {
+		if _, known := screenSceneDefaults[name]; !known {
+			return c, fmt.Errorf("unknown screen scenario %q", name)
+		}
+		if mode != screenModeYandex && mode != screenModeClock && mode != screenModeOff {
+			return c, fmt.Errorf("screen scenario %s must be yandex, clock or off", name)
+		}
 	}
 	if c.Screen != "" && !screenIDPattern.MatchString(c.Screen) {
 		return c, fmt.Errorf("screen id %q is not valid", c.Screen)

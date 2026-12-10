@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +52,9 @@ type screenLive struct {
 	cloudDrew    bool
 	onScreen     bool // what led-painter was last told
 	quiet        screenQuiet
+	slot         map[string]int // last slot used per picture kind
+	activity     screenActivity
+	dark         bool // our endless black picture is on the screen
 }
 
 // setOnScreen tells led-painter (through bridge.log) whether our endless
@@ -116,24 +118,35 @@ func (c *screenControl) liveStep(ctx context.Context, now time.Time) time.Time {
 	cfg, _, err := c.load()
 	quiet := c.quietReason()
 	mine := err == nil && cfg.Source == "mine" && quiet == ""
+	scene, mode, sceneUntil := "", "", time.Time{}
+	if mine {
+		scene, mode, sceneUntil = c.activeScene(cfg, now)
+	}
+	// Look again when a timer scenario ends, or in a minute at the latest.
+	later := func(t time.Time) time.Time {
+		if !sceneUntil.IsZero() && sceneUntil.Before(t) {
+			return sceneUntil
+		}
+		return t
+	}
 	c.live.mu.Lock()
 	shown, previewUntil, dialogUntil := c.live.shown, c.live.previewUntil, c.live.dialogUntil
 	c.live.mu.Unlock()
 	if now.Before(previewUntil) {
 		return previewUntil
 	}
-	if !mine {
+	if !mine || mode == screenModeYandex {
 		if shown {
 			if err := c.pushBlank(); err != nil && !errors.Is(err, errScreenOffline) {
 				c.liveError(err)
 				return now.Add(15 * time.Second)
 			}
 			c.live.mu.Lock()
-			c.live.shown, c.live.file = false, ""
+			c.live.shown, c.live.file, c.live.dark = false, "", false
 			c.live.mu.Unlock()
 		}
-		c.setOnScreen(false, cmp.Or(quiet, "yandex"))
-		return now.Add(time.Minute)
+		c.setOnScreen(false, cmp.Or(quiet, scene, "yandex"))
+		return later(now.Add(time.Minute))
 	}
 	if now.Before(dialogUntil) {
 		return dialogUntil
@@ -141,9 +154,25 @@ func (c *screenControl) liveStep(ctx context.Context, now time.Time) time.Time {
 	if c.liveLink() == nil {
 		return now.Add(15 * time.Second)
 	}
+	if mode == screenModeOff {
+		c.live.mu.Lock()
+		dark := c.live.dark
+		c.live.mu.Unlock()
+		if !dark {
+			if err := c.pushDark(); err != nil {
+				c.liveError(err)
+				return now.Add(15 * time.Second)
+			}
+			c.live.mu.Lock()
+			c.live.shown, c.live.dark, c.live.pushedAt, c.live.file = true, true, time.Time{}, ""
+			c.live.mu.Unlock()
+		}
+		c.setOnScreen(true, scene+"_off")
+		return later(now.Add(time.Minute))
+	}
 	// A GIF pushed this minute is still good unless something changed.
 	c.live.mu.Lock()
-	fresh := c.live.shown && c.live.pushedAt.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) && !c.live.pushedAt.Before(dialogUntil) && !c.live.pushedAt.Before(previewUntil)
+	fresh := c.live.shown && !c.live.dark && c.live.pushedAt.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) && !c.live.pushedAt.Before(dialogUntil) && !c.live.pushedAt.Before(previewUntil)
 	c.live.mu.Unlock()
 	next := screenNextMinute(now)
 	if fresh && !c.liveDirty(now) {
@@ -159,7 +188,7 @@ func (c *screenControl) liveStep(ctx context.Context, now time.Time) time.Time {
 		return now.Add(15 * time.Second)
 	}
 	c.live.mu.Lock()
-	c.live.shown, c.live.pushedAt, c.live.file, c.live.errText = true, now, file, ""
+	c.live.shown, c.live.pushedAt, c.live.file, c.live.errText, c.live.dark = true, now, file, "", false
 	c.live.mu.Unlock()
 	c.setOnScreen(true, "clock")
 	c.pruneGIFs(file)
@@ -200,29 +229,41 @@ func (c *screenControl) renderGIF(ctx context.Context, rules string, at, until t
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	file := filepath.Join(dir, fmt.Sprintf("%s-%d.gif", prefix, at.UnixMilli()))
+	// The SDK caches every picture under its URL and never cleans the cache,
+	// but fetches the URL again on every draw. So each kind of picture takes
+	// turns between two fixed names: the cache keeps two files, not one per minute.
+	c.live.mu.Lock()
+	if c.live.slot == nil {
+		c.live.slot = map[string]int{}
+	}
+	slot := 1 - c.live.slot[prefix]
+	c.live.slot[prefix] = slot
+	c.live.mu.Unlock()
+	file := filepath.Join(dir, fmt.Sprintf("%s-%d.gif", prefix, slot))
+	tmp := file + ".tmp"
 	ctx, cancel := context.WithTimeout(ctx, screenRenderLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.path(screenBinaryFile), "-render-gif", "-rules", rules,
-		"-at", at.Format(time.RFC3339Nano), "-until", until.Format(time.RFC3339Nano), "-out", file)
+		"-at", at.Format(time.RFC3339Nano), "-until", until.Format(time.RFC3339Nano), "-out", tmp)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		_ = os.Remove(file)
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("screen render failed: %v %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
 	}
 	return file, nil
 }
 
-// pruneGIFs keeps the newest few pictures; the SDK fetches each once.
+// pruneGIFs removes pictures named the old way, one name per minute.
 func (c *screenControl) pruneGIFs(keep string) {
 	files, _ := filepath.Glob(filepath.Join(c.path(screenGIFDir), "*-*.gif"))
-	sort.Strings(files)
-	if len(files) <= 4 {
-		return
-	}
-	for _, f := range files[:len(files)-4] {
-		if f != keep {
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".gif")
+		if i := strings.LastIndexByte(name, '-'); f != keep && i >= 0 && len(name)-i > 2 {
 			_ = os.Remove(f)
 		}
 	}
@@ -241,6 +282,25 @@ func (c *screenControl) pushBlank() error {
 		}
 	}
 	return c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}})
+}
+
+// pushDark keeps the screen black in a loop, so the SDK draws nothing of its own.
+func (c *screenControl) pushDark() error {
+	file := filepath.Join(c.path(screenGIFDir), "dark.gif")
+	if err := os.MkdirAll(c.path(screenGIFDir), 0o755); err != nil {
+		return err
+	}
+	if !c.exists(filepath.Join(screenGIFDir, "dark.gif")) {
+		img := image.NewPaletted(image.Rect(0, 0, 25, 16), color.Palette{color.Gray{0}})
+		var b bytes.Buffer
+		if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{img}, Delay: []int{100}}); err != nil {
+			return err
+		}
+		if err := os.WriteFile(file, b.Bytes(), 0o644); err != nil {
+			return err
+		}
+	}
+	return c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}, Endless: true})
 }
 
 func writeBlankGIF(file string) error {
@@ -306,10 +366,28 @@ func (c *screenControl) observeDialog(frame wire.Frame) {
 		c.setOnScreen(false, "dialog")
 	case frame.Server != nil:
 		e := frame.Server.GetEvent()
+		if p := e.GetPush(); p != nil {
+			var names []string
+			for _, d := range p.GetDirectives() {
+				names = append(names, d.GetName())
+			}
+			slog.Info("screen_server_push", "directives", names)
+		}
 		r := e.GetAliceResponse()
 		if r == nil && e.GetTtsSpeak() == nil && e.GetDeferredAliceResponse() == nil {
 			return
 		}
+		var names []string
+		timerSeconds := 0.0
+		for _, d := range r.GetResponse().GetDirectives() {
+			names = append(names, d.GetName())
+			if d.GetName() == "timer_set_directive" {
+				if v, ok := d.GetPayload().AsMap()["duration"].(float64); ok {
+					timerSeconds = v
+				}
+			}
+		}
+		c.activityFromDirectives(names, timerSeconds, now)
 		drew := false
 		for _, d := range r.GetResponse().GetDirectives() {
 			if d.GetName() == "draw_led_screen" {
@@ -337,7 +415,7 @@ func (c *screenControl) observeDialog(frame wire.Frame) {
 func (c *screenControl) liveState() map[string]any {
 	c.live.mu.Lock()
 	defer c.live.mu.Unlock()
-	state := map[string]any{"shown": c.live.shown, "quiet": c.live.quiet.reason(), "clock_enabled": screenFlag(c.live.quiet.clockEnabled), "clock_shown": screenFlag(c.live.quiet.clockShown), "do_not_disturb": screenFlag(c.live.quiet.dnd), "night_mode": screenFlag(c.live.quiet.night)}
+	state := map[string]any{"shown": c.live.shown, "music": c.live.activity.music, "timer_until": c.live.activity.timerUntil, "quiet": c.live.quiet.reason(), "clock_enabled": screenFlag(c.live.quiet.clockEnabled), "clock_shown": screenFlag(c.live.quiet.clockShown), "do_not_disturb": screenFlag(c.live.quiet.dnd), "night_mode": screenFlag(c.live.quiet.night)}
 	if !c.live.pushedAt.IsZero() {
 		state["pushed_at"] = c.live.pushedAt.UTC()
 	}

@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func screenTestGIF(t *testing.T) []byte {
 
 func TestScreenConfigNormalize(t *testing.T) {
 	cfg, err := screenConfig{Clock: screenClock{Hour24: true}}.normalize()
-	if err != nil || cfg != screenDefaults() {
+	if err != nil || !reflect.DeepEqual(cfg, screenDefaults()) {
 		t.Fatalf("empty rules = %+v, %v; want defaults", cfg, err)
 	}
 	for _, bad := range []screenConfig{

@@ -80,7 +80,7 @@ func screenFirst(payload map[string]any) map[string]any {
 func TestScreenLiveMine(t *testing.T) {
 	c, sink := screenLiveFixture(t, "mine")
 	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 3, 30, 20, 0, time.UTC)
+	now := time.Now().Add(time.Hour).Truncate(time.Minute).Add(20 * time.Second)
 	if next := c.liveStep(ctx, now); !next.Equal(now.Truncate(time.Minute).Add(time.Minute)) {
 		t.Fatalf("next = %v", next)
 	}
@@ -141,7 +141,7 @@ func TestScreenLiveYandexQuiet(t *testing.T) {
 func TestScreenLiveQuiet(t *testing.T) {
 	c, sink := screenLiveFixture(t, "mine")
 	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 3, 30, 20, 0, time.UTC)
+	now := time.Now().Add(time.Hour).Truncate(time.Minute).Add(20 * time.Second)
 	c.liveStep(ctx, now)
 	if n := len(sink.draws(t)); n != 1 {
 		t.Fatalf("clock not drawn: %d", n)
@@ -196,7 +196,7 @@ func TestScreenLiveClockFile(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 4, 5, 0, 0, time.UTC)
+	now := time.Now().Add(time.Hour).Truncate(time.Minute)
 	write(`{"brightness":0.015,"clockEnabled":false,"isClockOn":false,"showClockDuringDnd":false}`)
 	c.liveStep(ctx, now)
 	if n := len(sink.draws(t)); n != 0 {
@@ -219,5 +219,82 @@ func TestScreenLiveClockFile(t *testing.T) {
 	draws := sink.draws(t)
 	if len(draws) != 3 || screenFirst(draws[2])["endless"] != true {
 		t.Fatalf("clock kept during do not disturb not drawn: %v", draws)
+	}
+}
+
+func TestScreenLiveTwoNames(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	ctx := context.Background()
+	now := time.Now().Add(time.Hour).Truncate(time.Minute)
+	for i := range 5 {
+		c.liveStep(ctx, now.Add(time.Duration(i)*time.Minute))
+	}
+	draws := sink.draws(t)
+	seen := map[string]int{}
+	for i, d := range draws {
+		name := filepath.Base(screenFirst(d)["frontal_led_image"].(string))
+		if i > 0 && name == filepath.Base(screenFirst(draws[i-1])["frontal_led_image"].(string)) {
+			t.Fatalf("push %d reuses the name that is playing: %s", i, name)
+		}
+		seen[name]++
+	}
+	if len(draws) != 5 || len(seen) != 2 || seen["live-0.gif"] == 0 || seen["live-1.gif"] == 0 {
+		t.Fatalf("names = %v", seen)
+	}
+	left, _ := filepath.Glob(filepath.Join(c.dir, screenGIFDir, "*.gif"))
+	if len(left) != 2 {
+		t.Fatalf("files left: %v", left)
+	}
+}
+
+func TestScreenScenarios(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	ctx := context.Background()
+	now := time.Now().Add(time.Hour).Truncate(time.Minute).Add(10 * time.Second)
+	last := func() string {
+		draws := sink.draws(t)
+		if len(draws) == 0 {
+			return ""
+		}
+		first := screenFirst(draws[len(draws)-1])
+		return filepath.Base(first["frontal_led_image"].(string)) + map[bool]string{true: " endless"}[first["endless"] == true]
+	}
+	c.liveStep(ctx, now)
+	if got := last(); !strings.HasPrefix(got, "live-") {
+		t.Fatalf("clock first: %q", got)
+	}
+	// Music starts: the screen goes back to Yandex for its waves.
+	c.activityFromDirectives([]string{"tts_play_placeholder", "audio_play"}, 0, now)
+	c.liveStep(ctx, now.Add(time.Second))
+	if got := last(); got != "blank.gif" {
+		t.Fatalf("music: %q", got)
+	}
+	n := len(sink.draws(t))
+	c.liveStep(ctx, now.Add(2*time.Minute))
+	if len(sink.draws(t)) != n {
+		t.Fatal("pushed again while music plays")
+	}
+	// A timer with "off": dark, then the clock is back once music and timer are over.
+	cfg := screenDefaults()
+	cfg.Source = "mine"
+	cfg.Scenarios = map[string]string{"timer": "off"}
+	if err := c.write(screenRulesFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(3 * time.Minute)
+	c.activityFromDirectives([]string{"timer_set_directive"}, 10, at)
+	if next := c.liveStep(ctx, at); !next.Equal(at.Add(10*time.Second + screenTimerTail)) {
+		t.Fatalf("timer wake = %v", next.Sub(at))
+	}
+	if got := last(); got != "dark.gif endless" {
+		t.Fatalf("timer off: %q", got)
+	}
+	c.activityFromDirectives([]string{"player_pause"}, 0, at)
+	c.liveStep(ctx, at.Add(2*time.Minute))
+	if got := last(); !strings.HasPrefix(got, "live-") || !strings.HasSuffix(got, " endless") {
+		t.Fatalf("clock not back: %q", got)
+	}
+	if _, err := (screenConfig{Scenarios: map[string]string{"music": "disco"}}).normalize(); err == nil {
+		t.Fatal("bad scenario mode accepted")
 	}
 }
