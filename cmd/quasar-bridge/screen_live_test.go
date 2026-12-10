@@ -342,3 +342,44 @@ func TestScreenSDKLog(t *testing.T) {
 		t.Fatal("a timer still counting was dropped")
 	}
 }
+
+func TestScreenDNDSchedule(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "user_config.dat")
+	write := func(mode string) {
+		raw := append([]byte("\n\xa5\xd1\x05\n\x010\x12"), []byte(`{"adbd":{},"device_config":{"dndMode":`+mode+`,"other":{"x":1}}}`)...)
+		if err := os.WriteFile(file, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msk := time.FixedZone("MSK", 3*3600)
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 11, h, m, 0, 0, msk).UTC() }
+	write(`{"enabled":true,"ends":"08:00:00+0300","features":{"allowIncomingCalls":true},"platformSettings":{"showClock":false},"starts":"02:00:00+0300"}`)
+	for _, c := range []struct {
+		h, m int
+		on   bool
+	}{{1, 59, false}, {2, 0, true}, {2, 34, true}, {7, 59, true}, {8, 0, false}, {14, 0, false}} {
+		on, clock := readScreenDND(file, at(c.h, c.m))
+		if on == nil || *on != c.on || clock == nil || *clock {
+			t.Fatalf("%02d:%02d: on=%v clock=%v", c.h, c.m, on, clock)
+		}
+	}
+	write(`{"enabled":true,"ends":"07:00:00+0300","platformSettings":{"showClock":true},"starts":"23:00:00+0300"}`)
+	if on, _ := readScreenDND(file, at(23, 30)); on == nil || !*on {
+		t.Fatal("over midnight, before 0:00")
+	}
+	if on, _ := readScreenDND(file, at(6, 0)); on == nil || !*on {
+		t.Fatal("over midnight, after 0:00")
+	}
+	write(`{"enabled":false,"ends":"08:00:00+0300","starts":"02:00:00+0300"}`)
+	if on, _ := readScreenDND(file, at(3, 0)); on == nil || *on {
+		t.Fatal("switched off schedule counted")
+	}
+	// The schedule wins over the speaker's late report.
+	off, yes := false, true
+	if (screenQuiet{dnd: &off, dndFile: &yes}).reason() != "do_not_disturb" {
+		t.Fatal("schedule ignored")
+	}
+	if (screenQuiet{dnd: &yes, dndFile: &off}).reason() != "" {
+		t.Fatal("late report won over the schedule")
+	}
+}

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	endpoint "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint"
 	clock "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint/capabilities/clock"
@@ -26,6 +28,57 @@ type screenQuiet struct {
 	// «выключи часы» flips, and whether the clock stays during «Не беспокоить».
 	clockEnabled *bool
 	dndClock     *bool
+	// From the SDK's user config: the «Не беспокоить» schedule set in the
+	// app, worked out for now. The speaker's report of DND lags behind it.
+	dndFile *bool
+}
+
+// screenUserConfigFile holds the SDK's config, «Не беспокоить» included.
+var screenUserConfigFile = "/data/data/com.yandex.io.sdk/files/data/data/user_config.dat"
+
+// readScreenDND says whether the «Не беспокоить» schedule is on at now and
+// whether it keeps the clock. The file is protobuf around a JSON config:
+// only the dndMode object is read.
+func readScreenDND(path string, now time.Time) (active, showClock *bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil
+	}
+	key := []byte(`"dndMode":`)
+	i := bytes.Index(raw, key)
+	if i < 0 {
+		return nil, nil
+	}
+	var mode struct {
+		Enabled          *bool  `json:"enabled"`
+		Starts           string `json:"starts"`
+		Ends             string `json:"ends"`
+		PlatformSettings struct {
+			ShowClock *bool `json:"showClock"`
+		} `json:"platformSettings"`
+	}
+	if json.NewDecoder(bytes.NewReader(raw[i+len(key):])).Decode(&mode) != nil || mode.Enabled == nil {
+		return nil, nil
+	}
+	on := false
+	if *mode.Enabled {
+		start, err1 := time.Parse("15:04:05-0700", mode.Starts)
+		end, err2 := time.Parse("15:04:05-0700", mode.Ends)
+		if err1 != nil || err2 != nil {
+			return nil, nil
+		}
+		t := now.In(start.Location())
+		minute := func(h, m int) int { return h*60 + m }
+		at := minute(t.Hour(), t.Minute())
+		from, to := minute(start.Hour(), start.Minute()), minute(end.Hour(), end.Minute())
+		switch {
+		case from < to:
+			on = at >= from && at < to
+		case from > to: // over midnight
+			on = at >= from || at < to
+		}
+	}
+	return &on, mode.PlatformSettings.ShowClock
 }
 
 // screenClockStateFile is where the SDK keeps its LedDisplayState.
@@ -52,12 +105,20 @@ func (q screenQuiet) reason() string {
 		return "clock_off"
 	case q.clockEnabled == nil && q.clockShown != nil && !*q.clockShown:
 		return "clock_off"
-	case q.dnd != nil && *q.dnd && (q.dndClock == nil || !*q.dndClock):
+	case q.dndOn() && (q.dndClock == nil || !*q.dndClock):
 		return "do_not_disturb"
 	case q.night != nil && *q.night:
 		return "night_mode"
 	}
 	return ""
+}
+
+// dndOn prefers the schedule from the SDK's config to the speaker's report.
+func (q screenQuiet) dndOn() bool {
+	if q.dndFile != nil {
+		return *q.dndFile
+	}
+	return q.dnd != nil && *q.dnd
 }
 
 func screenFlag(v *bool) any {
@@ -125,15 +186,19 @@ func (c *screenControl) observeQuiet(part screenQuiet, source string) {
 	if part.dndClock != nil {
 		now.dndClock = part.dndClock
 	}
+	if part.dndFile != nil {
+		now.dndFile = part.dndFile
+	}
 	changed := screenFlag(was.clockShown) != screenFlag(now.clockShown) || screenFlag(was.dnd) != screenFlag(now.dnd) || screenFlag(was.night) != screenFlag(now.night) ||
-		screenFlag(was.clockEnabled) != screenFlag(now.clockEnabled) || screenFlag(was.dndClock) != screenFlag(now.dndClock)
+		screenFlag(was.clockEnabled) != screenFlag(now.clockEnabled) || screenFlag(was.dndClock) != screenFlag(now.dndClock) ||
+		screenFlag(was.dndFile) != screenFlag(now.dndFile)
 	c.live.quiet = now
 	c.live.mu.Unlock()
 	if !changed {
 		return
 	}
 	slog.Info("screen_quiet_state", "source", source, "clock_enabled", screenFlag(now.clockEnabled), "clock_shown", screenFlag(now.clockShown),
-		"do_not_disturb", screenFlag(now.dnd), "clock_during_dnd", screenFlag(now.dndClock), "night_mode", screenFlag(now.night), "quiet", now.reason())
+		"do_not_disturb", screenFlag(now.dnd), "dnd_schedule", screenFlag(now.dndFile), "clock_during_dnd", screenFlag(now.dndClock), "night_mode", screenFlag(now.night), "quiet", now.reason())
 	if source != "file" {
 		c.kick()
 	}
@@ -141,8 +206,15 @@ func (c *screenControl) observeQuiet(part screenQuiet, source string) {
 
 // quietReason rereads the SDK's clock file and says why our clock must stay dark.
 func (c *screenControl) quietReason() string {
-	if enabled, duringDND := readScreenClockState(screenClockStateFile); enabled != nil || duringDND != nil {
-		c.observeQuiet(screenQuiet{clockEnabled: enabled, dndClock: duringDND}, "file")
+	part := screenQuiet{}
+	part.clockEnabled, part.dndClock = readScreenClockState(screenClockStateFile)
+	var dndClock *bool
+	part.dndFile, dndClock = readScreenDND(screenUserConfigFile, time.Now())
+	if part.dndClock == nil {
+		part.dndClock = dndClock
+	}
+	if part.clockEnabled != nil || part.dndClock != nil || part.dndFile != nil {
+		c.observeQuiet(part, "file")
 	}
 	c.live.mu.Lock()
 	defer c.live.mu.Unlock()
