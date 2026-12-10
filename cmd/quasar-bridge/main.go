@@ -164,6 +164,7 @@ func main() {
 	screen := newScreenControl(*path)
 	go screen.run(ctx)
 	go screen.liveLoop(ctx)
+	go screen.watchSDK(ctx)
 	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, Observer: func(direction string, kind websocket.MessageType, data []byte) {
 		d := wire.ClientToServer
 		var count int64

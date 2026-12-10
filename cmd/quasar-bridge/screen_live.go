@@ -54,7 +54,8 @@ type screenLive struct {
 	quiet        screenQuiet
 	slot         map[string]int // last slot used per picture kind
 	activity     screenActivity
-	dark         bool // our endless black picture is on the screen
+	dark         bool      // our endless black picture is on the screen
+	sdk          screenSDK // what the SDK last said it plays on the screen
 }
 
 // setOnScreen tells led-painter (through bridge.log) whether our endless
@@ -415,7 +416,7 @@ func (c *screenControl) observeDialog(frame wire.Frame) {
 func (c *screenControl) liveState() map[string]any {
 	c.live.mu.Lock()
 	defer c.live.mu.Unlock()
-	state := map[string]any{"shown": c.live.shown, "music": c.live.activity.music, "timer_until": c.live.activity.timerUntil, "quiet": c.live.quiet.reason(), "clock_enabled": screenFlag(c.live.quiet.clockEnabled), "clock_shown": screenFlag(c.live.quiet.clockShown), "do_not_disturb": screenFlag(c.live.quiet.dnd), "night_mode": screenFlag(c.live.quiet.night)}
+	state := map[string]any{"shown": c.live.shown, "music": c.live.activity.music, "sdk_screen": c.live.sdk.screen, "timer_until": c.live.activity.timerUntil, "quiet": c.live.quiet.reason(), "clock_enabled": screenFlag(c.live.quiet.clockEnabled), "clock_shown": screenFlag(c.live.quiet.clockShown), "do_not_disturb": screenFlag(c.live.quiet.dnd), "night_mode": screenFlag(c.live.quiet.night)}
 	if !c.live.pushedAt.IsZero() {
 		state["pushed_at"] = c.live.pushedAt.UTC()
 	}

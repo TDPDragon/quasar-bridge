@@ -65,11 +65,11 @@ function screenDirty() {
   const data = screenView.data, cfg = screenView.cfg;
   if (!data || !cfg) return false;
   const saved = data.config;
-  return cfg.source !== saved.source || cfg.level !== saved.level || cfg.screen !== saved.screen || screenView.changed.size > 0 || screenView.deleted.size > 0;
+  return cfg.source !== saved.source || cfg.level !== saved.level || cfg.screen !== saved.screen || screenScenesKey(cfg.scenarios) !== screenScenesKey(saved.scenarios) || screenView.changed.size > 0 || screenView.deleted.size > 0;
 }
 function screenFromServer(data) {
   screenView.data = data;
-  screenView.cfg = { source: data.config.source, level: data.config.level, screen: data.config.screen };
+  screenView.cfg = { source: data.config.source, level: data.config.level, screen: data.config.screen, scenarios: screenScenesFull(data.config.scenarios) };
   screenView.list = (data.screens || []).map(item => ({ ...item }));
   screenView.changed.clear(); screenView.deleted.clear();
 }
@@ -564,6 +564,66 @@ function screenSeg(label, value, options, set) {
   part.append(group);
   return part;
 }
+// ---------- scenarios ----------
+
+// What the screen shows while the speaker is busy with something of its own.
+// With my clock on, the speaker keeps our endless picture and never switches to
+// its music waves or timer countdown, so by default the screen goes back to Yandex.
+const screenScenes = [
+  { id: "music", title: "Играет музыка", modes: [["yandex", "Волны Яндекса"], ["clock", "Мои часы"], ["off", "Тёмный экран"]], soon: "Свой экран из библиотеки" },
+  { id: "timer", title: "Идёт или звенит таймер", modes: [["yandex", "Отсчёт Яндекса"], ["clock", "Мои часы"], ["off", "Тёмный экран"]] }
+];
+const screenSceneDefaults = { music: "yandex", timer: "yandex" };
+function screenScenesFull(raw) {
+  const out = { ...screenSceneDefaults };
+  for (const key of Object.keys(out)) if (["yandex", "clock", "off"].includes(raw?.[key])) out[key] = raw[key];
+  return out;
+}
+function screenScenesKey(raw) { const full = screenScenesFull(raw); return Object.keys(full).map(key => key + "=" + full[key]).join(); }
+
+function screenLiveText(live, scenarios) {
+  if (!live) return "";
+  const until = live.timer_until ? new Date(live.timer_until) : null;
+  const where = { yandex: "экран у Яндекса", clock: "на экране мои часы", off: "экран тёмный" };
+  if (until && until > Date.now() && until.getFullYear() > 2000) return "Сейчас идёт таймер — " + where[scenarios.timer] + ".";
+  if (live.music) return "Сейчас играет музыка — " + where[scenarios.music] + ".";
+  return "";
+}
+
+function renderScreenScenes() {
+  const box = byId("screen-scenes"), cfg = screenView.cfg;
+  box.hidden = cfg.source !== "mine";
+  if (box.hidden) return;
+  const saved = screenScenesFull(screenView.data.config.scenarios);
+  const parts = screenScenes.map(scene => {
+    const part = screenSeg(scene.title, cfg.scenarios[scene.id], scene.modes, mode => { cfg.scenarios[scene.id] = mode; renderScreenScenes(); screenSaveBar(); });
+    if (scene.soon) {
+      const soon = element("button", "", scene.soon + " — скоро"); soon.type = "button"; soon.disabled = true;
+      part.querySelector(".ring-seg").append(soon);
+    }
+    return part;
+  });
+  const ai = screenSeg("Отвечает нейросеть", "", [], () => {});
+  const aiSoon = element("button", "", "Свой экран, пока ChatGPT думает и отвечает — скоро"); aiSoon.type = "button"; aiSoon.disabled = true;
+  ai.querySelector(".ring-seg").append(aiSoon);
+  const live = screenLiveText(screenView.data.live, saved);
+  const idle = screenView.data.live?.quiet ? "" : "Сейчас колонка ничем не занята — на экране мои часы.";
+  const note = element("p", "muted small screen-scenes-live", live || idle);
+  note.setAttribute("role", "status");
+  byId("screen-scenes-list").replaceChildren(...parts, ai);
+  byId("screen-scenes-live").replaceChildren(note);
+}
+
+// Keeps the «сейчас» line fresh without touching unsaved edits.
+async function screenPollLive() {
+  if (state.page !== "screen" || document.hidden || !screenView.data || screenView.cfg?.source !== "mine") return;
+  try {
+    const data = await request("/diagnostics/api/screen");
+    screenView.data.live = data.live;
+    renderScreenScenes();
+  } catch (_) { /* the next tick tries again */ }
+}
+
 function screenSmallButton(text, onClick, disabled = false) {
   const button = element("button", "", text); button.type = "button"; button.disabled = disabled;
   button.addEventListener("click", onClick);
@@ -818,6 +878,7 @@ function renderScreen() {
   renderScreenInspector();
   renderScreenFrames();
   renderScreenClockPop();
+  renderScreenScenes();
   const problems = [data.load_error, painter.config_error ? "screen-painter не смог прочитать настройки: " + painter.config_error : ""].filter(Boolean);
   const notice = byId("screen-problem"); notice.textContent = problems.join(" "); notice.hidden = !problems.length;
   screenSaveBar(); screenCaption();
@@ -847,7 +908,7 @@ async function saveScreen(event) {
   for (const id of screenView.changed) { const item = screenView.items.get(id); if (item && !item.name.trim()) item.name = "Экран"; }
   screenView.busy = true; screenSaveBar();
   try {
-    const body = { config: { source: cfg.source, level: cfg.level, screen: cfg.screen }, screens: [...screenView.changed].filter(id => screenView.items.has(id)).map(id => screenSerialize(screenView.items.get(id))), delete: [...screenView.deleted] };
+    const body = { config: { source: cfg.source, level: cfg.level, screen: cfg.screen, scenarios: { ...cfg.scenarios } }, screens: [...screenView.changed].filter(id => screenView.items.has(id)).map(id => screenSerialize(screenView.items.get(id))), delete: [...screenView.deleted] };
     const data = await request("/diagnostics/api/screen", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, 60000);
     screenFromServer(data);
     const item = screenItemNow();
@@ -868,6 +929,7 @@ async function screenPreviewOnSpeaker() {
 }
 
 function setupScreen() {
+  window.setInterval(screenPollLive, 10000);
   byId("screen-form").addEventListener("submit", saveScreen);
   byId("screen-refresh").addEventListener("click", () => { message("screen-message"); screenView.anims.clear(); loadScreen(); });
   byId("screen-show").addEventListener("click", screenPreviewOnSpeaker);

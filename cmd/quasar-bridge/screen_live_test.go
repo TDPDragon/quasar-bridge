@@ -298,3 +298,47 @@ func TestScreenScenarios(t *testing.T) {
 		t.Fatal("bad scenario mode accepted")
 	}
 }
+
+func TestScreenSDKLog(t *testing.T) {
+	if _, s, ok := parseSDKScreenLine("I/quark-native( 5248): [5248:5590] [2026-12-11 01:23:16.651] [yandexstation_2] [info] [device_state_handler.cpp:901] Playing (ring - screen): 1 - 32"); !ok || s != 32 {
+		t.Fatalf("parse = %d %v", s, ok)
+	}
+	if _, _, ok := parseSDKScreenLine("continue playing when otherwise idle/music/timer animation should be used"); ok {
+		t.Fatal("parsed a line without states")
+	}
+	old := screenSDKIdleSettle
+	screenSDKIdleSettle = 20 * time.Millisecond
+	t.Cleanup(func() { screenSDKIdleSettle = old })
+	c, _ := screenLiveFixture(t, "mine")
+	now := time.Now()
+	c.live.dialogUntil = now.Add(15 * time.Second)
+	// Music from the app: the waves are seen in the log.
+	c.observeSDK(sdkScreenMusic, now)
+	if !c.live.activity.music {
+		t.Fatal("music not seen")
+	}
+	// Idle only for a moment between turns of a dialog: nothing changes.
+	c.observeSDK(sdkScreenIdle, now)
+	c.observeSDK(6, now.Add(5*time.Millisecond))
+	time.Sleep(60 * time.Millisecond)
+	c.live.mu.Lock()
+	music, until := c.live.activity.music, c.live.dialogUntil
+	c.live.mu.Unlock()
+	if !music || until.IsZero() {
+		t.Fatal("a short idle ended the dialog")
+	}
+	// Idle for good: no music, Alice is done, the clock may come back now.
+	c.setActivity(func(a *screenActivity) { a.timerUntil = now.Add(time.Minute + screenTimerTail) }, "test")
+	at := now.Add(time.Second)
+	c.observeSDK(sdkScreenIdle, at)
+	time.Sleep(60 * time.Millisecond)
+	c.live.mu.Lock()
+	a, until := c.live.activity, c.live.dialogUntil
+	c.live.mu.Unlock()
+	if a.music || !until.IsZero() {
+		t.Fatalf("idle: music=%v dialog=%v", a.music, until)
+	}
+	if a.timerUntil.IsZero() {
+		t.Fatal("a timer still counting was dropped")
+	}
+}

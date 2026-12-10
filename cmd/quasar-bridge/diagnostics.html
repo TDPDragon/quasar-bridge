@@ -243,6 +243,12 @@
             <section id="screen-inspector" class="ring-inspector" aria-label="Настройка экрана"></section>
           </div>
         </div>
+        <section id="screen-scenes" class="surface fork-card screen-scenes" aria-labelledby="screen-scenes-title" hidden>
+          <div class="section-heading"><h3 id="screen-scenes-title">Когда колонка занята</h3></div>
+          <p class="muted fork-text">Что показывать на экране, пока колонка играет музыку или считает таймер. «Волны Яндекса» и «Отсчёт Яндекса» — экран на это время возвращается Яндексу, потом снова мои часы.</p>
+          <div id="screen-scenes-live"></div>
+          <div id="screen-scenes-list" class="screen-scenes-list"></div>
+        </section>
         <input id="screen-file-image" type="file" accept="image/png,image/gif,image/jpeg" hidden>
         <input id="screen-file-json" type="file" accept=".json,application/json" hidden>
         <section class="surface fork-card" aria-labelledby="screen-yandex-title"><div class="section-heading"><h3 id="screen-yandex-title">Что показывает Яндекс</h3><span id="screen-yandex-count" class="muted small"></span></div><p class="muted fork-text">Картинки, которые облако Алисы отправило на экран с момента запуска Bridge. Нажмите на картинку, чтобы посмотреть её крупно и, если хотите, сделать из неё свой экран.</p><div id="screen-yandex" class="screen-tiles"></div></section>

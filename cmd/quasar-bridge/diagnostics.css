@@ -567,3 +567,10 @@ button.screen-source-btn:hover,.screen-source button:hover { background:rgba(255
   .screen-stage { padding:12px; }
   .screen-tiles { grid-template-columns:repeat(auto-fill,minmax(104px,1fr)); padding:4px 12px 16px; }
 }
+
+/* «Когда колонка занята» */
+.screen-scenes { margin-top:16px; }
+.screen-scenes-list { display:grid; gap:4px; padding:0 4px 10px; }
+.screen-scenes-list .ring-seg { flex-wrap:wrap; }
+#screen-scenes-live { padding:0 22px; }
+.screen-scenes-live { margin:0 0 8px; }
