@@ -534,7 +534,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		}
 		return d
 	}
-	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
+	if len(snapshot.Messages) > 0 && (awaitingHomeReply || isAutoListen(ctx) || dialogue.IsFollowup(text)) {
 		d := RouteDecision{Route: snapshot.Route, Source: "dialogue"}
 		if d.Route == "llm" {
 			d.Rule = e.getDialogueRule(ctx)

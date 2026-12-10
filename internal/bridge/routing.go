@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -68,6 +69,15 @@ type compiledRule struct {
 }
 
 type wakewordTagKey struct{}
+
+// autoListenKey marks a voice turn the speaker opened by itself after a reply
+// (EventSource AutoListen/LazyAutoListen), not by the wake word or a button.
+type autoListenKey struct{}
+
+func withAutoListen(ctx context.Context) context.Context {
+	return context.WithValue(ctx, autoListenKey{}, true)
+}
+func isAutoListen(ctx context.Context) bool { v, _ := ctx.Value(autoListenKey{}).(bool); return v }
 
 // station-wakeword derives EventSource.Id from this namespace and the exact word ID.
 var stationWakewordNamespace = uuid.MustParse("95fb5d06-1707-4f93-a956-0c306fe57e1b")

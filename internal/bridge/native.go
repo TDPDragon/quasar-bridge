@@ -28,6 +28,7 @@ import (
 	ttsspeak "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
+	event_source "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/data/event_source"
 	"google.golang.org/protobuf/proto"
 
 	"quasarbridge/internal/dialogue"
@@ -241,6 +242,12 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		if tag := req.GetEventSource().GetId(); e.GetVoiceInput() != nil && tag != "" {
 			pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
 		}
+		if e.GetVoiceInput() != nil {
+			switch req.GetEventSource().GetEvent() {
+			case event_source.TEventSource_AutoListen, event_source.TEventSource_LazyAutoListen:
+				pctx = withAutoListen(pctx)
+			}
+		}
 		pctx = reply.WithPolicy(pctx)
 		playerState := nativePlaybackState(req)
 		pctx = sound.WithPlaybackState(pctx, playerState)
@@ -257,7 +264,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		p.input = append([]byte{}, data...)
 		p.gated = !p.isText || n.GateText
 
-		slog.Info("native_request_shape", "request", requestTag(id), "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()))
+		slog.Info("native_request_shape", "request", requestTag(id), "event_source", req.GetEventSource().GetEvent().String(), "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()))
 		n.mu.Lock()
 		if n.requests[id] != nil {
 			n.mu.Unlock()
