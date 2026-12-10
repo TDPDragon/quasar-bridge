@@ -306,9 +306,9 @@ func TestScreenSDKLog(t *testing.T) {
 	if _, _, ok := parseSDKScreenLine("continue playing when otherwise idle/music/timer animation should be used"); ok {
 		t.Fatal("parsed a line without states")
 	}
-	old := screenSDKIdleSettle
-	screenSDKIdleSettle = 20 * time.Millisecond
-	t.Cleanup(func() { screenSDKIdleSettle = old })
+	old, quick := screenSDKIdleSettle, screenSDKIdleQuick
+	screenSDKIdleSettle, screenSDKIdleQuick = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { screenSDKIdleSettle, screenSDKIdleQuick = old, quick })
 	c, _ := screenLiveFixture(t, "mine")
 	now := time.Now()
 	c.live.dialogUntil = now.Add(15 * time.Second)

@@ -28,8 +28,12 @@ const (
 var (
 	screenSDKLogCommand = []string{"/system/bin/logcat", "-T", "1", "-v", "brief", "-s", "quark-native:I"}
 	screenSDKLine       = regexp.MustCompile(`Playing \(ring - screen\): (\d+) - (\d+)`)
-	// The SDK passes through idle between turns of one dialog: wait a moment.
+	// Music comes back on screen about 0.8 s after idle: while music may
+	// resume, wait for it before taking the screen.
 	screenSDKIdleSettle = 1500 * time.Millisecond
+	// Nothing should follow (no music, no timer): the SDK's own clock shows
+	// while idle, so ours replaces it almost at once.
+	screenSDKIdleQuick = 150 * time.Millisecond
 )
 
 type screenSDK struct {
@@ -100,7 +104,14 @@ func (c *screenControl) observeSDK(screen int, now time.Time) {
 	case sdkScreenMusic:
 		c.setActivity(func(a *screenActivity) { a.music = true }, "sdk")
 	case sdkScreenIdle:
-		time.AfterFunc(screenSDKIdleSettle, func() { c.sdkIdle(now) })
+		c.live.mu.Lock()
+		busy := c.live.activity.music || now.Before(c.live.activity.timerUntil)
+		c.live.mu.Unlock()
+		settle := screenSDKIdleQuick
+		if busy {
+			settle = screenSDKIdleSettle
+		}
+		time.AfterFunc(settle, func() { c.sdkIdle(now) })
 	}
 }
 
