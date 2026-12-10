@@ -37,6 +37,7 @@ type diagnosticControl struct {
 	YandexQuery   func(context.Context, string, *queryDialog) (string, error)
 	Dialogs       *queryDialogs
 	Ring          *ringControl
+	Screen        *screenControl
 }
 
 func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
@@ -54,6 +55,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	}
 	if control.Ring != nil {
 		control.Ring.register(register)
+	}
+	if control.Screen != nil {
+		control.Screen.register(register)
 	}
 	register("GET /diagnostics/api/status", func(w http.ResponseWriter, r *http.Request) {
 		state := map[string]any{}

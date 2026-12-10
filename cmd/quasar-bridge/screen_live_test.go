@@ -1,0 +1,223 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	endpoint "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint"
+	clock "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint/capabilities/clock"
+	dnd "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint/capabilities/do_not_disturb"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+
+	"quasarbridge/internal/wire"
+)
+
+type screenSink struct {
+	mu     sync.Mutex
+	frames [][]byte
+}
+
+func (s *screenSink) send(_ context.Context, _ websocket.MessageType, b []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frames = append(s.frames, b)
+	return nil
+}
+
+func (s *screenSink) draws(t *testing.T) []map[string]any {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []map[string]any
+	for _, b := range s.frames {
+		for _, d := range wire.Decode(b, wire.ServerToClient).Server.GetEvent().GetPush().GetDirectives() {
+			if d.GetName() == "draw_led_screen" {
+				out = append(out, d.GetPayload().AsMap())
+			}
+		}
+	}
+	return out
+}
+
+func screenLiveFixture(t *testing.T, source string) (*screenControl, *screenSink) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := writeBlankGIF(filepath.Join(dir, "fake.gif")); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -out ] && cp " + filepath.Join(dir, "fake.gif") + " \"$2\"; shift; done\n"
+	if err := os.WriteFile(filepath.Join(dir, screenBinaryFile), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &screenControl{dir: dir}
+	c.liveInit()
+	cfg := screenDefaults()
+	cfg.Source = source
+	if err := c.write(screenRulesFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	sink := &screenSink{}
+	c.sw.links = []*screenLink{{ctx: context.Background(), down: sink.send}}
+	return c, sink
+}
+
+func screenFirst(payload map[string]any) map[string]any {
+	seq, _ := payload["animation_sequence"].([]any)
+	if len(seq) == 0 {
+		return nil
+	}
+	item, _ := seq[0].(map[string]any)
+	return item
+}
+
+func TestScreenLiveMine(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 3, 30, 20, 0, time.UTC)
+	if next := c.liveStep(ctx, now); !next.Equal(now.Truncate(time.Minute).Add(time.Minute)) {
+		t.Fatalf("next = %v", next)
+	}
+	draws := sink.draws(t)
+	if len(draws) != 1 || screenFirst(draws[0])["endless"] != true {
+		t.Fatalf("draws = %v", draws)
+	}
+	link, _ := screenFirst(draws[0])["frontal_led_image"].(string)
+	if !strings.HasPrefix(link, screenMediaBase+"/screen-gif/live-") {
+		t.Fatalf("url = %q", link)
+	}
+	if _, err := os.Stat(filepath.Join(c.dir, screenGIFDir, filepath.Base(link))); err != nil {
+		t.Fatal(err)
+	}
+	// Same minute, nothing changed: no new push.
+	c.liveStep(ctx, now.Add(10*time.Second))
+	if n := len(sink.draws(t)); n != 1 {
+		t.Fatalf("repeat push in the same minute: %d", n)
+	}
+	// Alice talks: wait for her, then draw again.
+	c.live.mu.Lock()
+	c.live.dialogUntil = now.Add(30 * time.Second)
+	c.live.mu.Unlock()
+	if next := c.liveStep(ctx, now.Add(12*time.Second)); !next.Equal(now.Add(30 * time.Second)) {
+		t.Fatalf("during dialog next = %v", next)
+	}
+	if n := len(sink.draws(t)); n != 1 {
+		t.Fatalf("pushed during a dialog: %d", n)
+	}
+	c.liveStep(ctx, now.Add(31*time.Second))
+	if n := len(sink.draws(t)); n != 2 {
+		t.Fatalf("no push after the dialog: %d", n)
+	}
+	// Back to Yandex: one black frame without a loop.
+	cfg := screenDefaults()
+	if err := c.write(screenRulesFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	c.liveStep(ctx, now.Add(40*time.Second))
+	draws = sink.draws(t)
+	if len(draws) != 3 || screenFirst(draws[2])["endless"] != nil || !strings.HasSuffix(screenFirst(draws[2])["frontal_led_image"].(string), "/blank.gif") {
+		t.Fatalf("give back = %v", draws)
+	}
+	c.liveStep(ctx, now.Add(50*time.Second))
+	if n := len(sink.draws(t)); n != 3 {
+		t.Fatalf("blank repeated: %d", n)
+	}
+}
+
+func TestScreenLiveYandexQuiet(t *testing.T) {
+	c, sink := screenLiveFixture(t, "yandex")
+	c.liveStep(context.Background(), time.Now())
+	if n := len(sink.draws(t)); n != 0 {
+		t.Fatalf("Yandex clock got %d pushes", n)
+	}
+}
+
+func TestScreenLiveQuiet(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 3, 30, 20, 0, time.UTC)
+	c.liveStep(ctx, now)
+	if n := len(sink.draws(t)); n != 1 {
+		t.Fatalf("clock not drawn: %d", n)
+	}
+	// «Алиса, выключи часы»: the speaker reports the clock hidden.
+	off, err := anypb.New(&clock.TClockCapability{State: &clock.TClockCapability_TState{IsShown: false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var q screenQuiet
+	if !quietPart(off, nil, &q) {
+		t.Fatal("clock capability not recognised")
+	}
+	c.observeQuiet(q, "update")
+	c.liveStep(ctx, now.Add(5*time.Second))
+	draws := sink.draws(t)
+	if len(draws) != 2 || !strings.HasSuffix(screenFirst(draws[1])["frontal_led_image"].(string), "/blank.gif") {
+		t.Fatalf("clock off did not blank the screen: %v", draws)
+	}
+	// «Не беспокоить» keeps it dark even after the clock is back on.
+	raw, _ := proto.Marshal(&dnd.TDoNotDisturbCapability{State: &dnd.TDoNotDisturbCapability_TState{IsDoNotDisturbEnabled: true}})
+	q = screenQuiet{}
+	quietPart(nil, &endpoint.TAnyCapabilityHolder{CapabilityType: endpoint.TCapability_DoNotDisturbCapabilityType, RawCapability: raw}, &q)
+	shown := true
+	q.clockShown = &shown
+	c.observeQuiet(q, "request")
+	if got := c.quietReason(); got != "do_not_disturb" {
+		t.Fatalf("quiet = %q", got)
+	}
+	c.liveStep(ctx, now.Add(10*time.Second))
+	if n := len(sink.draws(t)); n != 2 {
+		t.Fatalf("pushed during do not disturb: %d", n)
+	}
+	off2 := false
+	c.observeQuiet(screenQuiet{dnd: &off2}, "update")
+	c.liveStep(ctx, now.Add(15*time.Second))
+	draws = sink.draws(t)
+	if len(draws) != 3 || screenFirst(draws[2])["endless"] != true {
+		t.Fatalf("clock not back after quiet: %v", draws)
+	}
+}
+
+func TestScreenLiveClockFile(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	file := filepath.Join(t.TempDir(), "clock_display_state")
+	was := screenClockStateFile
+	screenClockStateFile = file
+	t.Cleanup(func() { screenClockStateFile = was })
+	write := func(s string) {
+		if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 4, 5, 0, 0, time.UTC)
+	write(`{"brightness":0.015,"clockEnabled":false,"isClockOn":false,"showClockDuringDnd":false}`)
+	c.liveStep(ctx, now)
+	if n := len(sink.draws(t)); n != 0 {
+		t.Fatalf("clock drawn while switched off: %d", n)
+	}
+	write(`{"brightness":0.015,"clockEnabled":true,"isClockOn":true,"showClockDuringDnd":false}`)
+	c.liveStep(ctx, now.Add(time.Second))
+	if n := len(sink.draws(t)); n != 1 {
+		t.Fatalf("clock not drawn after «включи часы»: %d", n)
+	}
+	// «Не беспокоить» hides the clock unless the app says to keep it.
+	on := true
+	c.observeQuiet(screenQuiet{dnd: &on}, "update")
+	c.liveStep(ctx, now.Add(2*time.Second))
+	if n := len(sink.draws(t)); n != 2 {
+		t.Fatalf("no blank during do not disturb: %d", n)
+	}
+	write(`{"brightness":0.015,"clockEnabled":true,"isClockOn":true,"showClockDuringDnd":true}`)
+	c.liveStep(ctx, now.Add(3*time.Second))
+	draws := sink.draws(t)
+	if len(draws) != 3 || screenFirst(draws[2])["endless"] != true {
+		t.Fatalf("clock kept during do not disturb not drawn: %v", draws)
+	}
+}

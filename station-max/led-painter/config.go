@@ -28,6 +28,7 @@ const (
 	scThinking = "llm_thinking" // Bridge отдал фразу нейросети, ответа ещё нет
 	scSpeaking = "llm_speaking" // нейросеть отвечает
 	scFollow   = "llm_followup" // колонка слушает продолжение после ответа нейросети
+	scScreen   = "screen_clock" // на экране свои часы Bridge: SDK держит кольцо в анимации «говорит»
 )
 
 const (
@@ -116,6 +117,7 @@ func defaultConfig() ledConfig {
 		Scenes: map[string]sceneCfg{
 			scIdle: {Owner: ownAlice}, scAlice: {Owner: ownAlice},
 			scThinking: llm, scSpeaking: llm, scFollow: llm,
+			scScreen: {Owner: ownOff},
 		},
 		Events: map[string]eventCfg{},
 	}

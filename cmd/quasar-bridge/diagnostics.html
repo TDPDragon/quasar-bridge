@@ -11,6 +11,7 @@
   <script src="account.js" defer></script>
   <script src="fork.js" defer></script>
   <script src="ring.js" defer></script>
+  <script src="screen.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -25,6 +26,7 @@
       <a href="#settings" class="nav-link"><span aria-hidden="true">≡</span> Настройки <span id="nav-dirty" class="nav-count" hidden></span></a>
       <a href="#fork" class="nav-link"><span aria-hidden="true">✦</span> Форк</a>
       <a href="#ring" class="nav-link"><span aria-hidden="true">◌</span> Кольцо</a>
+      <a href="#screen" class="nav-link"><span aria-hidden="true">▦</span> Экран</a>
       <a href="#query" class="nav-link"><span aria-hidden="true">↗</span> Чат</a>
       <a href="#airplay" class="nav-link"><span aria-hidden="true">♫</span> AirPlay</a>
       <a href="#history" class="nav-link"><span aria-hidden="true">◷</span> История</a>
@@ -192,6 +194,60 @@
           </div>
         </details>
         <div class="save-bar"><div><strong id="ring-dirty">Нет несохранённых изменений</strong><span class="muted small">Сохранённые правила действуют сразу, без перезапуска.</span></div><div class="actions"><button id="ring-defaults" type="button" class="quiet" disabled>По умолчанию</button><button id="ring-discard" type="button" class="quiet" disabled>Отменить правки</button><button id="ring-save" type="submit" class="primary" disabled>Сохранить</button></div></div>
+      </form>
+    </section>
+    <section id="screen" class="page" aria-labelledby="screen-title" hidden>
+      <h2 id="screen-title" class="visually-hidden">Экран Станции Макс</h2>
+      <p id="screen-message" class="notice" role="status" hidden></p>
+      <p id="screen-problem" class="notice error" hidden></p>
+      <section class="surface ring-status" aria-labelledby="screen-status-title">
+        <div class="section-heading"><h3 id="screen-status-title">Экран 25×16</h3><span id="screen-state" class="fork-state">Загружаем…</span></div>
+        <p id="screen-state-text" class="muted ring-text"></p>
+        <div class="ring-status-row"><span class="muted small">Часы и картинки на передней панели колонки.</span><div class="actions"><button id="screen-refresh" type="button" class="quiet">Обновить состояние</button></div></div>
+      </section>
+      <form id="screen-form" novalidate>
+        <div class="ring-studio screen-studio">
+          <div class="ring-flow screen-flow">
+            <div id="screen-source" class="screen-source" role="group" aria-label="Кто рисует экран">
+              <button type="button" data-source="yandex" aria-pressed="false"><strong>Часы Яндекса</strong><span>Как в приложении: время, погода и анимации Алисы</span></button>
+              <button type="button" data-source="mine" aria-pressed="false"><strong>Мои экраны</strong><span>Свои часы, картинки и анимации, в покое</span></button>
+            </div>
+          </div>
+          <div class="ring-bench">
+            <section class="ring-stage-side" aria-label="Экран колонки">
+              <div id="screen-tools" class="screen-tools" role="toolbar" aria-label="Рисование" hidden>
+                <div class="screen-toolset"><button type="button" data-tool="brush">Кисть</button><button type="button" data-tool="eraser">Ластик</button><button type="button" data-tool="clock">Часы</button></div>
+                <div class="screen-levels" role="group" aria-label="Яркость кисти"><button type="button" data-level="255" aria-label="Кисть: полная яркость" title="Полная яркость"></button><button type="button" data-level="170" aria-label="Кисть: ярко" title="Ярко"></button><button type="button" data-level="110" aria-label="Кисть: средне" title="Средне"></button><button type="button" data-level="70" aria-label="Кисть: тускло" title="Тускло"></button><button type="button" data-level="30" aria-label="Кисть: еле видно" title="Еле видно"></button></div>
+                <div class="screen-toolset"><button id="screen-undo" type="button" title="Ctrl+Z">Отменить</button><button id="screen-redo" type="button" title="Ctrl+Shift+Z">Вернуть</button></div>
+              </div>
+              <div class="screen-stage">
+                <canvas id="screen-canvas" role="img" aria-label="Экран колонки: как он будет выглядеть"></canvas>
+                <div id="screen-clock-pop" class="screen-clock-pop" role="dialog" aria-label="Вид часов" hidden></div>
+              </div>
+              <p id="screen-caption" class="ring-hint"></p>
+              <div id="screen-base" class="screen-base" hidden><button id="screen-make" type="button">Сделать свой экран из этой анимации</button><button id="screen-back" type="button">Вернуться к моему экрану</button></div>
+              <div id="screen-frames-box" class="screen-frames-box" hidden>
+                <div class="screen-frames-head"><strong>Кадры</strong><span id="screen-frames-count"></span><button id="screen-play" type="button" aria-pressed="false">▶ Проиграть</button></div>
+                <div id="screen-frames" class="screen-frames" aria-label="Кадры"></div>
+                <div class="screen-frame-tools">
+                  <button id="screen-frame-add" type="button">+ Кадр</button><button id="screen-frame-copy" type="button">Копия</button><button id="screen-frame-left" type="button" aria-label="Сдвинуть кадр влево">←</button><button id="screen-frame-right" type="button" aria-label="Сдвинуть кадр вправо">→</button><button id="screen-frame-clear" type="button">Очистить</button><button id="screen-frame-delete" type="button">Удалить</button>
+                  <label class="screen-ms"><span>Длительность</span><input id="screen-frame-ms" type="number" min="20" max="60000" step="10" inputmode="numeric"><span>мс</span></label><button id="screen-frame-ms-all" type="button">Всем кадрам</button>
+                </div>
+              </div>
+              <div id="screen-stage-tools" class="ring-stage-tools">
+                <button id="screen-show" type="button">Показать на колонке 8 с</button>
+                <label class="ring-master"><span>Яркость <output id="screen-level-value"></output></span><input id="screen-level" type="range" min="1" max="100"></label>
+              </div>
+              <p id="screen-show-note" class="ring-live-note"></p>
+            </section>
+            <section id="screen-inspector" class="ring-inspector" aria-label="Настройка экрана"></section>
+          </div>
+        </div>
+        <input id="screen-file-image" type="file" accept="image/png,image/gif,image/jpeg" hidden>
+        <input id="screen-file-json" type="file" accept=".json,application/json" hidden>
+        <section class="surface fork-card" aria-labelledby="screen-yandex-title"><div class="section-heading"><h3 id="screen-yandex-title">Что показывает Яндекс</h3><span id="screen-yandex-count" class="muted small"></span></div><p class="muted fork-text">Картинки, которые облако Алисы отправило на экран с момента запуска Bridge. Нажмите на картинку, чтобы посмотреть её крупно и, если хотите, сделать из неё свой экран.</p><div id="screen-yandex" class="screen-tiles"></div></section>
+        <details id="screen-library" class="surface ring-setup screen-library"><summary>Встроенные анимации колонки</summary><p class="muted fork-text screen-library-text">Анимации, которые колонка хранит у себя: слушает и думает, звонки, громкость, таймер, будильник. Любую можно взять за основу своего экрана.</p><div id="screen-builtin"></div></details>
+        <div class="save-bar"><div><strong id="screen-dirty">Нет несохранённых изменений</strong><span class="muted small">Сохранённые экраны и настройки действуют сразу, без перезапуска.</span></div><div class="actions"><button id="screen-discard" type="button" class="quiet" disabled>Отменить правки</button><button id="screen-save" type="submit" class="primary" disabled>Сохранить</button></div></div>
       </form>
     </section>
     <section id="query" class="page" aria-labelledby="query-title" hidden>

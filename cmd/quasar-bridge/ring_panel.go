@@ -121,7 +121,7 @@ type ringPreview struct {
 }
 
 var (
-	ringSceneNames = []string{"idle", "alice_active", "llm_thinking", "llm_speaking", "llm_followup"}
+	ringSceneNames = []string{"idle", "alice_active", "llm_thinking", "llm_speaking", "llm_followup", "screen_clock"}
 	ringEventNames = []string{"llm_error", "tool_call", "music_start", "whisper", "bridge_start"}
 	ringColor      = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 )
@@ -144,6 +144,9 @@ func ringDefaults() ringConfig {
 		Scenes: map[string]ringScene{
 			"idle": ringLook("alice", "full"), "alice_active": ringLook("alice", "alice"),
 			"llm_thinking": ringLook("mine", "alice"), "llm_speaking": ringLook("mine", "alice"), "llm_followup": ringLook("mine", "alice"),
+			// While our endless picture plays the SDK breathes the ring as if
+			// Alice were talking; led-painter v7 darkens it by default.
+			"screen_clock": ringLook("off", "full"),
 		},
 		Events: map[string]ringEvent{
 			"llm_error":    {Effect: "flash", Color: "#FF3B30", Level: 100},

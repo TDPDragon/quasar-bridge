@@ -61,6 +61,7 @@ type entry struct {
 	Phase            string `json:"phase"`
 	Tool             string `json:"tool"`
 	FinishedReported bool   `json:"finished_reported"`
+	On               bool   `json:"on"`
 }
 
 type tracker struct {
@@ -71,6 +72,7 @@ type tracker struct {
 	llmEnd    time.Time // когда нейросеть договорила (время из лога)
 	since     time.Time // когда state сменился (настенные часы, для предохранителя)
 	whisper   string    // запрос, для которого вспышка «шёпот» уже была
+	screen    bool      // на экране свои часы Bridge (screen_live_state on=true)
 }
 
 // update — что изменилось после строки лога.
@@ -90,6 +92,9 @@ func (t *tracker) scene() string {
 	case stSpeaking:
 		return scSpeaking
 	}
+	if t.screen {
+		return scScreen
+	}
 	return scIdle
 }
 
@@ -104,7 +109,7 @@ func (t *tracker) to(state int, now time.Time) bool {
 
 func interesting(line string) bool {
 	return strings.Contains(line, `"msg":"native_`) || strings.Contains(line, `"msg":"assistant_tool"`) ||
-		strings.Contains(line, `"msg":"quasar-bridge starting"`)
+		strings.Contains(line, `"msg":"quasar-bridge starting"`) || strings.Contains(line, `"msg":"screen_live_state"`)
 }
 
 // feed разбирает строку лога. soft=true: нейросеть договорила, и колонка, скорее всего, тут же
@@ -128,10 +133,24 @@ func (t *tracker) feed(line string, now time.Time) (u update) {
 	}
 	was := t.state
 	switch e.Msg {
+	case "screen_live_state":
+		if t.screen != e.On {
+			t.screen = e.On
+			u.changed = t.state == stIdle
+		}
+		u.why = "screen clock off"
+		if e.On {
+			u.why = "screen clock on"
+		}
+		return
 	case "native_request_shape":
 		if e.EventType != "" && e.EventType != "voice_input" {
 			return
 		}
+		// Новая фраза прерывает картинку Bridge на экране, кольцо снова у Алисы.
+		screenWas := t.screen
+		t.screen = false
+		defer func() { u.changed = u.changed || screenWas }()
 		t.cur = req
 		follow := !t.llmEnd.IsZero() && !ts.Before(t.llmEnd) && ts.Sub(t.llmEnd) < t.followWin
 		t.llmEnd = time.Time{}
@@ -188,6 +207,10 @@ func (t *tracker) feed(line string, now time.Time) (u update) {
 		}
 	case "quasar-bridge starting":
 		u.event, u.why = evBridgeStart, "bridge start"
+		if t.screen {
+			t.screen = false
+			u.changed = t.state == stIdle
+		}
 	}
 	return
 }

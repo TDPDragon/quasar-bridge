@@ -11,7 +11,8 @@ const ringScenes = [
   { id: "alice_active", title: "Алиса", full: "Алиса", hint: "Алиса услышала своё имя, слушает, отвечает, показывает громкость или таймер." },
   { id: "llm_thinking", title: "Думает", full: "Нейросеть думает", hint: "Фраза ушла нейросети, ответа ещё нет." },
   { id: "llm_speaking", title: "Отвечает", full: "Нейросеть отвечает", hint: "Ответ нейросети звучит." },
-  { id: "llm_followup", title: "Ждёт", full: "Ждёт продолжения", hint: "После ответа колонка несколько секунд слушает без слова активации." }
+  { id: "llm_followup", title: "Ждёт", full: "Ждёт продолжения", hint: "После ответа колонка несколько секунд слушает без слова активации." },
+  { id: "screen_clock", title: "Мои часы", full: "На экране мои часы", hint: "На экране часы или картинка из вкладки «Экран». Пока они показаны, Яндекс держит на кольце медленное дыхание." }
 ];
 const ringEvents = [
   { id: "llm_error", title: "Нейросеть не ответила" },
@@ -33,7 +34,7 @@ const ringBuiltins = [
   { name: "Лёд", look: { colors: [{ at: 0, color: "#BDEBFF" }, { at: .5, color: "#3FA9FF" }], shape: "arc", count: 3, size: 16, rotate: { on: true, period_ms: 7000, dir: -1 } } },
   { name: "Радуга", look: { colors: [{ at: 0, color: "#FF3B30" }, { at: .17, color: "#FFC83A" }, { at: .34, color: "#0BDA51" }, { at: .5, color: "#2CC8FF" }, { at: .67, color: "#3F6BFF" }, { at: .84, color: "#FF2D92" }], shape: "full", rotate: { on: true, period_ms: 4000 } } }
 ];
-const ringScript = [["idle", 1100], ["alice_active", 2200], ["llm_thinking", 2800], ["llm_speaking", 3800], ["llm_followup", 2400], ["idle", 1200]];
+const ringScript = [["idle", 1100], ["alice_active", 2200], ["llm_thinking", 2800], ["llm_speaking", 3800], ["llm_followup", 2400], ["idle", 1200], ["screen_clock", 2400]];
 const ringGeo = { ring: .37, width: .044, body: .455, top: .295, handle: .455 };
 const ringStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ringView = {
@@ -92,6 +93,7 @@ function ringAlice(scene, t) {
   for (let index = 0; index < RING_SEGMENTS; index++) {
     const p = index / RING_SEGMENTS;
     if (scene === "llm_thinking") out[index] = Math.pow(.5 + .5 * Math.sin(RING_TURN * (t / 1.3 - p * 2)), 2);
+    else if (scene === "screen_clock") out[index] = .15 + .85 * (.5 - .5 * Math.cos(RING_TURN * t / 1.5));
     else if (scene === "llm_speaking") out[index] = ringClamp(.25 + .75 * Math.abs(Math.sin(t * 5.3) * Math.sin(t * 1.9 + .6)) * (.75 + .25 * Math.sin(RING_TURN * p * 3 + t * 2)));
     else out[index] = .35 + .65 * (.5 + .5 * Math.sin(RING_TURN * (t / 1.6 - p)));
   }

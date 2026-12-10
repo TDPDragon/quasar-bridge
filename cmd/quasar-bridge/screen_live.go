@@ -1,0 +1,348 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"quasarbridge/internal/wire"
+)
+
+// «Мои часы» on the speaker. Writing to the LED screen next to the SDK always
+// flickers, so Bridge lets the SDK draw: screen-painter renders a GIF of the
+// screen up to the next whole minute, Bridge serves it on the loopback media
+// port and pushes a draw_led_screen directive with the endless flag. A new GIF
+// goes out every minute, after every dialog with Alice (a new request
+// interrupts the animation) and after the speaker reconnects.
+
+const (
+	screenGIFDir       = "screen-gifs"
+	screenLiveRules    = "screen-live-rules.json"
+	screenLiveTail     = 5 * time.Second        // each GIF runs this far past the minute
+	screenLiveLead     = 400 * time.Millisecond // render, push and download time
+	screenDialogQuiet  = 8 * time.Second        // after the last frame from the cloud in a dialog
+	screenDialogLonger = 15 * time.Second       // when the cloud drew its own picture
+	screenRenderLimit  = 8 * time.Second
+)
+
+var screenMediaBase = "http://127.0.0.1:8444"
+
+type screenLive struct {
+	mu           sync.Mutex
+	wake         chan struct{}
+	shown        bool // an endless picture of ours should be on the screen
+	pushedAt     time.Time
+	file         string
+	errText      string
+	previewUntil time.Time
+	dialogUntil  time.Time // Alice is busy with the screen until then
+	cloudDrew    bool
+	onScreen     bool // what led-painter was last told
+	quiet        screenQuiet
+}
+
+// setOnScreen tells led-painter (through bridge.log) whether our endless
+// picture is on the screen. While it plays the SDK keeps the ring in its
+// "speaking" animation, so the ring tab has a scene for it.
+func (c *screenControl) setOnScreen(on bool, why string) {
+	c.live.mu.Lock()
+	changed := c.live.onScreen != on
+	c.live.onScreen = on
+	c.live.mu.Unlock()
+	if changed {
+		slog.Info("screen_live_state", "on", on, "why", why)
+	}
+}
+
+func (c *screenControl) liveInit() {
+	c.live.wake = make(chan struct{}, 1)
+}
+
+// kick asks the live loop to look at the screen again now.
+func (c *screenControl) kick() {
+	if c == nil || c.live.wake == nil {
+		return
+	}
+	select {
+	case c.live.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *screenControl) liveLoop(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.live.wake:
+		case <-timer.C:
+		}
+		next := c.liveStep(ctx, time.Now())
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(time.Until(next))
+	}
+}
+
+func screenNextMinute(now time.Time) time.Time {
+	return now.Truncate(time.Minute).Add(time.Minute)
+}
+
+// liveStep brings the screen in line with screen.json and says when to look again.
+func (c *screenControl) liveStep(ctx context.Context, now time.Time) time.Time {
+	cfg, _, err := c.load()
+	quiet := c.quietReason()
+	mine := err == nil && cfg.Source == "mine" && quiet == ""
+	c.live.mu.Lock()
+	shown, previewUntil, dialogUntil := c.live.shown, c.live.previewUntil, c.live.dialogUntil
+	c.live.mu.Unlock()
+	if now.Before(previewUntil) {
+		return previewUntil
+	}
+	if !mine {
+		if shown {
+			if err := c.pushBlank(); err != nil && !errors.Is(err, errScreenOffline) {
+				c.liveError(err)
+				return now.Add(15 * time.Second)
+			}
+			c.live.mu.Lock()
+			c.live.shown, c.live.file = false, ""
+			c.live.mu.Unlock()
+		}
+		c.setOnScreen(false, cmp.Or(quiet, "yandex"))
+		return now.Add(time.Minute)
+	}
+	if now.Before(dialogUntil) {
+		return dialogUntil
+	}
+	if c.liveLink() == nil {
+		return now.Add(15 * time.Second)
+	}
+	// A GIF pushed this minute is still good unless something changed.
+	c.live.mu.Lock()
+	fresh := c.live.shown && c.live.pushedAt.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) && !c.live.pushedAt.Before(dialogUntil) && !c.live.pushedAt.Before(previewUntil)
+	c.live.mu.Unlock()
+	next := screenNextMinute(now)
+	if fresh && !c.liveDirty(now) {
+		return next
+	}
+	at := now.Add(screenLiveLead)
+	file, err := c.renderGIF(ctx, c.path(screenRulesFile), at, next.Add(screenLiveTail), "live")
+	if err == nil {
+		err = c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}, Endless: true})
+	}
+	if err != nil {
+		c.liveError(err)
+		return now.Add(15 * time.Second)
+	}
+	c.live.mu.Lock()
+	c.live.shown, c.live.pushedAt, c.live.file, c.live.errText = true, now, file, ""
+	c.live.mu.Unlock()
+	c.setOnScreen(true, "clock")
+	c.pruneGIFs(file)
+	return next
+}
+
+// liveDirty is set by a save: the rules changed after the last push.
+func (c *screenControl) liveDirty(now time.Time) bool {
+	info, err := os.Stat(c.path(screenRulesFile))
+	if err != nil {
+		return false
+	}
+	c.live.mu.Lock()
+	defer c.live.mu.Unlock()
+	return info.ModTime().After(c.live.pushedAt)
+}
+
+func (c *screenControl) liveError(err error) {
+	c.live.mu.Lock()
+	changed := c.live.errText != err.Error()
+	c.live.errText = err.Error()
+	c.live.mu.Unlock()
+	if changed {
+		slog.Warn("screen_live_failed", "error", err.Error())
+	}
+}
+
+func (c *screenControl) gifURL(file string) string {
+	return screenMediaBase + "/screen-gif/" + filepath.Base(file)
+}
+
+// renderGIF asks screen-painter for a GIF of the rules between at and until.
+func (c *screenControl) renderGIF(ctx context.Context, rules string, at, until time.Time, prefix string) (string, error) {
+	if !c.exists(screenBinaryFile) {
+		return "", errors.New("screen-painter is not installed")
+	}
+	dir := c.path(screenGIFDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	file := filepath.Join(dir, fmt.Sprintf("%s-%d.gif", prefix, at.UnixMilli()))
+	ctx, cancel := context.WithTimeout(ctx, screenRenderLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, c.path(screenBinaryFile), "-render-gif", "-rules", rules,
+		"-at", at.Format(time.RFC3339Nano), "-until", until.Format(time.RFC3339Nano), "-out", file)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(file)
+		return "", fmt.Errorf("screen render failed: %v %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return file, nil
+}
+
+// pruneGIFs keeps the newest few pictures; the SDK fetches each once.
+func (c *screenControl) pruneGIFs(keep string) {
+	files, _ := filepath.Glob(filepath.Join(c.path(screenGIFDir), "*-*.gif"))
+	sort.Strings(files)
+	if len(files) <= 4 {
+		return
+	}
+	for _, f := range files[:len(files)-4] {
+		if f != keep {
+			_ = os.Remove(f)
+		}
+	}
+}
+
+// pushBlank shows one black frame without a loop: when it ends the SDK goes
+// back to its own screen.
+func (c *screenControl) pushBlank() error {
+	file := filepath.Join(c.path(screenGIFDir), "blank.gif")
+	if !c.exists(filepath.Join(screenGIFDir, "blank.gif")) {
+		if err := os.MkdirAll(c.path(screenGIFDir), 0o755); err != nil {
+			return err
+		}
+		if err := writeBlankGIF(file); err != nil {
+			return err
+		}
+	}
+	return c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}})
+}
+
+func writeBlankGIF(file string) error {
+	img := image.NewPaletted(image.Rect(0, 0, 25, 16), color.Palette{color.Gray{0}})
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{img}, Delay: []int{10}, LoopCount: -1}); err != nil {
+		return err
+	}
+	return os.WriteFile(file, b.Bytes(), 0o644)
+}
+
+// showPreview plays the given screen for a few seconds even when the clock is
+// Yandex's, then the live loop puts back whatever should be there.
+func (c *screenControl) showPreview(ctx context.Context, request screenPreview) error {
+	cfg, _, _ := c.load()
+	rules := screenConfig{Version: 1, Source: "mine", Level: request.Level, Clock: *request.Clock, Picture: request.Picture}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	path := c.path(screenLiveRules)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return err
+	}
+	now := time.Now()
+	until := now.Add(time.Duration(request.Seconds) * time.Second)
+	file, err := c.renderGIF(ctx, path, now.Add(screenLiveLead), until.Add(screenLiveLead), "preview")
+	if err != nil {
+		return err
+	}
+	if err := c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}}); err != nil {
+		return err
+	}
+	c.live.mu.Lock()
+	c.live.previewUntil = until.Add(screenLiveLead)
+	// What was on the screen is gone; the loop restores it after the preview.
+	c.live.shown = cfg.Source == "mine"
+	c.live.pushedAt = time.Time{}
+	c.live.mu.Unlock()
+	c.setOnScreen(true, "preview")
+	c.kick()
+	return nil
+}
+
+// observeDialog notes Alice taking the screen: a request from the speaker
+// interrupts our animation, and the reply may draw on the screen for a while.
+func (c *screenControl) observeDialog(frame wire.Frame) {
+	if c == nil {
+		return
+	}
+	now := time.Now()
+	quiet := time.Duration(0)
+	switch {
+	case frame.Client != nil:
+		e := frame.Client.GetEvent()
+		if e.GetVoiceInput() == nil && e.GetTextInput() == nil {
+			return
+		}
+		quiet = screenDialogQuiet
+		c.live.mu.Lock()
+		c.live.cloudDrew = false
+		c.live.mu.Unlock()
+		c.setOnScreen(false, "dialog")
+	case frame.Server != nil:
+		e := frame.Server.GetEvent()
+		r := e.GetAliceResponse()
+		if r == nil && e.GetTtsSpeak() == nil && e.GetDeferredAliceResponse() == nil {
+			return
+		}
+		drew := false
+		for _, d := range r.GetResponse().GetDirectives() {
+			if d.GetName() == "draw_led_screen" {
+				drew = true
+			}
+		}
+		c.live.mu.Lock()
+		c.live.cloudDrew = c.live.cloudDrew || drew
+		quiet = screenDialogQuiet
+		if c.live.cloudDrew {
+			quiet = screenDialogLonger
+		}
+		c.live.mu.Unlock()
+	default:
+		return
+	}
+	c.live.mu.Lock()
+	if until := now.Add(quiet); until.After(c.live.dialogUntil) {
+		c.live.dialogUntil = until
+	}
+	c.live.mu.Unlock()
+	c.kick()
+}
+
+func (c *screenControl) liveState() map[string]any {
+	c.live.mu.Lock()
+	defer c.live.mu.Unlock()
+	state := map[string]any{"shown": c.live.shown, "quiet": c.live.quiet.reason(), "clock_enabled": screenFlag(c.live.quiet.clockEnabled), "clock_shown": screenFlag(c.live.quiet.clockShown), "do_not_disturb": screenFlag(c.live.quiet.dnd), "night_mode": screenFlag(c.live.quiet.night)}
+	if !c.live.pushedAt.IsZero() {
+		state["pushed_at"] = c.live.pushedAt.UTC()
+	}
+	if c.live.errText != "" {
+		state["error"] = c.live.errText
+	}
+	return state
+}

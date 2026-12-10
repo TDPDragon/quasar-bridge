@@ -264,3 +264,38 @@ func TestPreviewRequest(t *testing.T) {
 		t.Fatal("an empty request is ignored")
 	}
 }
+
+func TestTrackerScreenClock(t *testing.T) {
+	tr := &tracker{followWin: 1500 * time.Millisecond}
+	now := time.Now()
+	steps := []struct {
+		line, scene string
+		changed     bool
+	}{
+		{line("screen_live_state", `,"on":true,"why":"clock"`), scScreen, true},
+		{line("screen_live_state", `,"on":true,"why":"clock"`), scScreen, false},
+		{line("native_request_shape", `,"request":"aaaaaaaa11","event_type":"voice_input"`), scIdle, true},
+		{line("screen_live_state", `,"on":false,"why":"dialog"`), scIdle, false},
+		{line("native_route_decision", `,"request":"aaaaaaaa11","route":"llm","rule":"ask_llm","source":"rule"`), scThinking, true},
+		{line("screen_live_state", `,"on":true,"why":"clock"`), scThinking, false},
+		{line("native_playback_status", `,"request":"aaaaaaaa11","finished_reported":false`), scScreen, true},
+		{line("quasar-bridge starting", `,"version":"dev"`), scIdle, true},
+	}
+	for i, step := range steps {
+		u := tr.feed(step.line, now)
+		if tr.scene() != step.scene || u.changed != step.changed {
+			t.Fatalf("step %d: scene %s changed %v, want %s %v", i, tr.scene(), u.changed, step.scene, step.changed)
+		}
+	}
+	cfg, err := loadConfig(filepath.Join(t.TempDir(), "missing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cfg.plan(scScreen, ""); p == nil || !p.quiet.dark || !p.alice.dark {
+		t.Fatalf("screen clock must darken the ring by default: %+v", p)
+	}
+	cfg.Scenes[scScreen] = sceneCfg{Owner: ownAlice}
+	if cfg.plan(scScreen, "") != nil {
+		t.Fatal("owner alice must leave the ring to the SDK")
+	}
+}

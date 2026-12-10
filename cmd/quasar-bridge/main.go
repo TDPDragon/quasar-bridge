@@ -161,6 +161,9 @@ func main() {
 	}
 	var clientCount, serverCount atomic.Int64
 	subscriptions := new(bridge.SubscriptionMonitor)
+	screen := newScreenControl(*path)
+	go screen.run(ctx)
+	go screen.liveLoop(ctx)
 	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, Observer: func(direction string, kind websocket.MessageType, data []byte) {
 		d := wire.ClientToServer
 		var count int64
@@ -172,6 +175,13 @@ func main() {
 		}
 		frame := wire.Decode(data, d)
 		name := frame.Kind()
+		if frame.Client != nil {
+			screen.observeClient(frame)
+		}
+		screen.observeDialog(frame)
+		if name == "AliceResponse" {
+			screen.observe(frame)
+		}
 		if (name != "opaque" && name != "AsrResult") || count <= 12 || count%20 == 0 || len(data) > 1024 {
 			attrs := []any{"direction", direction, "transport_type", int(kind), "event", name, "bytes", len(data), "count", count}
 			if len(frame.Prefix) == 4 {
@@ -400,6 +410,7 @@ func main() {
 
 		ttsReplacer := bridge.NewTTSReplacer(cfg.TTSReplacements)
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
+			screen.attach(ctx, down)
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
@@ -422,6 +433,7 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mediaMux := http.NewServeMux()
+	mediaMux.Handle("/screen-gif/", screen.gifHandler())
 	mux.HandleFunc("GET /debug/speak", bridge.DebugSpeakHandler)
 	if musicQueue != nil {
 		mux.Handle("/music-stream/", musicQueue)
@@ -464,7 +476,7 @@ func main() {
 		result["fork"] = forkStatus(cfg)
 		return result
 	}
-	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second), Ring: newRingControl(*path)}
+	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second), Ring: newRingControl(*path), Screen: screen}
 	registerPanel := func(m *http.ServeMux) {
 		registerDiagnostics(m, diagnosticLogs, func() map[string]any { return airPlayHealth(airPlay) }, configuration.diagnosticsNetworkAccess)
 		registerDiagnosticsAPI(m, panelControl)

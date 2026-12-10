@@ -25,6 +25,8 @@
 //     После договорённого ответа отпускает с задержкой 0,4 с: колонка через ~0,1 с сама начинает
 //     слушать продолжение, и кольцо не мигает на стыке.
 //   - Между видами переходит плавно, в том числе от кадра Алисы при захвате.
+//   - v7: сцена screen_clock — пока на экране свои часы Bridge (screen_live_state в bridge.log),
+//     SDK крутит на кольце анимацию «говорит»; по умолчанию кольцо в этой сцене тёмное.
 //   - Разовые события (ошибка нейросети, вызов инструмента, старт музыки, шёпот, запуск Bridge)
 //     показывает коротким эффектом поверх сцены: вспышка, проход по кругу, волна.
 //   - При выходе (SIGTERM/SIGINT/SIGHUP, паника) кольцо возвращается. Если процесс убит
@@ -56,7 +58,7 @@ import (
 )
 
 const (
-	version   = "v6"
+	version   = "v7"
 	aliceTrig = "led_ring_fb"
 )
 
@@ -721,7 +723,7 @@ func (d *daemon) reload(force bool) bool {
 
 func sceneSummary(c ledConfig) string {
 	var out []string
-	for _, name := range []string{scIdle, scAlice, scThinking, scSpeaking, scFollow} {
+	for _, name := range []string{scIdle, scAlice, scThinking, scSpeaking, scFollow, scScreen} {
 		s := c.Scenes[name]
 		if s.Owner == ownMine {
 			out = append(out, name+"=mine/"+s.Shape)

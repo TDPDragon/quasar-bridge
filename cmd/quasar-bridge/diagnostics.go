@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -112,19 +114,30 @@ func registerDiagnostics(mux *http.ServeMux, logs *diagnosticLog, status func() 
 	mux.HandleFunc("GET /diagnostics", guard(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/diagnostics/", http.StatusTemporaryRedirect)
 	}))
-	for _, asset := range []struct{ path, contentType, body string }{
-		{"/diagnostics/{$}", "text/html; charset=utf-8", diagnosticsHTML},
-		{"/diagnostics/app.js", "text/javascript; charset=utf-8", diagnosticsJS},
-		{"/diagnostics/routing.js", "text/javascript; charset=utf-8", routingJS},
-		{"/diagnostics/account.js", "text/javascript; charset=utf-8", accountJS},
-		{"/diagnostics/fork.js", "text/javascript; charset=utf-8", forkJS},
-		{"/diagnostics/ring.js", "text/javascript; charset=utf-8", ringJS},
-		{"/diagnostics/callback.js", "text/javascript; charset=utf-8", callbackJS},
-		{"/diagnostics/theme.js", "text/javascript; charset=utf-8", themeJS},
-		{"/diagnostics/app.css", "text/css; charset=utf-8", diagnosticsCSS},
+	// QUASAR_PANEL_DIR points at cmd/quasar-bridge in a checkout: the panel is
+	// then read from disk on every request, so its files can be edited live.
+	devDir := os.Getenv("QUASAR_PANEL_DIR")
+	for _, asset := range []struct{ path, contentType, body, file string }{
+		{"/diagnostics/{$}", "text/html; charset=utf-8", diagnosticsHTML, "diagnostics.html"},
+		{"/diagnostics/app.js", "text/javascript; charset=utf-8", diagnosticsJS, "diagnostics.js"},
+		{"/diagnostics/routing.js", "text/javascript; charset=utf-8", routingJS, "diagnostics_routing.js"},
+		{"/diagnostics/account.js", "text/javascript; charset=utf-8", accountJS, "diagnostics_account.js"},
+		{"/diagnostics/fork.js", "text/javascript; charset=utf-8", forkJS, "diagnostics_fork.js"},
+		{"/diagnostics/ring.js", "text/javascript; charset=utf-8", ringJS, "diagnostics_ring.js"},
+		{"/diagnostics/screen.js", "text/javascript; charset=utf-8", screenJS, "diagnostics_screen.js"},
+		{"/diagnostics/callback.js", "text/javascript; charset=utf-8", callbackJS, "diagnostics_callback.js"},
+		{"/diagnostics/theme.js", "text/javascript; charset=utf-8", themeJS, "diagnostics_theme.js"},
+		{"/diagnostics/app.css", "text/css; charset=utf-8", diagnosticsCSS, "diagnostics.css"},
 	} {
 		mux.HandleFunc("GET "+asset.path, guard(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", asset.contentType)
+			if devDir != "" {
+				if body, err := os.ReadFile(filepath.Join(devDir, asset.file)); err == nil {
+					w.Header().Set("Cache-Control", "no-store")
+					_, _ = w.Write(body)
+					return
+				}
+			}
 			_, _ = fmt.Fprint(w, asset.body)
 		}))
 	}
