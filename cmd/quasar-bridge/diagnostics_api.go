@@ -38,6 +38,7 @@ type diagnosticControl struct {
 	Dialogs       *queryDialogs
 	Ring          *ringControl
 	Screen        *screenControl
+	Fork          *forkUpdater
 }
 
 func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
@@ -58,6 +59,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	}
 	if control.Screen != nil {
 		control.Screen.register(register)
+	}
+	if control.Fork != nil {
+		control.Fork.register(register)
 	}
 	register("GET /diagnostics/api/status", func(w http.ResponseWriter, r *http.Request) {
 		state := map[string]any{}

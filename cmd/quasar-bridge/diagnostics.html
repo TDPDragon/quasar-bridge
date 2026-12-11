@@ -135,6 +135,17 @@
     <section id="fork" class="page" aria-labelledby="fork-title" hidden>
       <h2 id="fork-title" class="visually-hidden">Функции форка для Станции Макс</h2>
       <p class="intro">Функции, которых нет в исходном Quasar Bridge. Включите нужные, сохраните и перезапустите Bridge: изменения на этой странице применяются только после перезапуска.</p>
+      <section id="fork-update" class="surface fork-update" aria-labelledby="fork-update-title">
+        <div class="fork-update-head"><div><h3 id="fork-update-title">Версия форка</h3><p id="fork-update-current" class="muted">Узнаём версию…</p></div><div class="actions"><button id="fork-update-check" type="button" class="quiet">Проверить обновления</button></div></div>
+        <p id="fork-update-message" class="notice" role="status" hidden></p>
+        <div id="fork-update-new" class="fork-update-new" hidden>
+          <strong id="fork-update-name"></strong>
+          <div id="fork-update-notes" class="fork-update-notes"></div>
+          <div class="actions"><button id="fork-update-install" type="button" class="primary">Обновить</button><a id="fork-update-link" href="#" target="_blank" rel="noopener">Релиз на GitHub</a></div>
+        </div>
+        <div id="fork-update-confirm" class="confirmation" hidden><div><strong id="fork-update-confirm-title">Обновить Bridge?</strong><p>Колонка скачает релиз с GitHub, проверит его и перезапустит Bridge, led-painter и screen-painter. Настройки, правила, кольцо и экраны останутся как есть. Если новая версия не запустится за минуту, вернётся текущая.</p></div><div class="actions"><button id="fork-update-cancel" type="button">Отмена</button><button id="fork-update-go" type="button" class="primary">Обновить</button></div></div>
+        <div class="fork-update-foot"><button id="fork-update-rollback" type="button" class="quiet" hidden>Вернуть прошлую версию…</button></div>
+      </section>
       <div class="settings-tools"><button id="fork-refresh" type="button" class="quiet">Обновить значения</button></div>
       <p id="fork-message" class="notice" role="status" hidden></p>
       <form id="fork-form" novalidate><div id="fork-fields"></div><div class="save-bar"><div><strong id="fork-dirty">Нет несохранённых изменений</strong><span id="fork-pending" class="muted small"></span></div><div class="actions"><button id="fork-discard" type="button" class="quiet" disabled>Отменить правки</button><button id="fork-save" type="submit" class="primary" disabled>Сохранить в файл</button><button id="fork-restart" type="button" disabled>Перезапустить Bridge…</button></div></div></form>

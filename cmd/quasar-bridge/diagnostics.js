@@ -794,6 +794,7 @@ function navigate() {
   document.querySelectorAll(".nav-link").forEach(link => { const active = link.hash === "#" + page; link.classList.toggle("active", active); if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   byId("page-title").textContent = pageNames[page]; document.title = pageNames[page] + " — Quasar Bridge";
   if (page === "settings" || page === "fork") loadConfig();
+  if (page === "fork") loadForkUpdate(false);
   if (page === "ring") loadRing();
   if (page === "screen") loadScreen();
   if (page === "routing") loadRouting();

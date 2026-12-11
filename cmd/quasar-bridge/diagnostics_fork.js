@@ -110,4 +110,98 @@ function setupFork() {
   byId("fork-restart").addEventListener("click", () => { byId("fork-restart-confirmation").hidden = false; byId("fork-confirm-restart").focus(); });
   byId("fork-cancel-restart").addEventListener("click", () => { byId("fork-restart-confirmation").hidden = true; byId("fork-restart").focus(); });
   byId("fork-confirm-restart").addEventListener("click", () => applyConfig("restart"));
+  setupForkUpdate();
+}
+
+// «Версия форка»: releases of TDPDragon/quasar-bridge, installed by the speaker itself.
+const forkUpdate = { data: null, timer: 0, waitingSince: 0, busy: false };
+const forkUpdatePhases = {
+  scheduled: "Готовим обновление…", saving: "Сохраняем текущую версию для отката…",
+  swapping: "Меняем файлы и перезапускаем Bridge…", rolling_back: "Новая версия не запустилась, возвращаем прежнюю…"
+};
+function forkNotesText(notes) {
+  return notes.split("\n").map(line => line.replace(/\*\*/g, "").replace(/`/g, "").replace(/^\s*[-*]\s+/, "• ")).join("\n").trim();
+}
+function renderForkUpdate() {
+  const data = forkUpdate.data;
+  if (!data) return;
+  byId("fork-update-current").textContent = "Сейчас стоит " + data.current + (data.checked_at && !data.checked_at.startsWith("0001") ? ". Проверено " + timeText(data.checked_at) + "." : ".");
+  const latest = data.latest || {};
+  const running = Boolean(data.running);
+  const showNew = data.newer && !running;
+  byId("fork-update-new").hidden = !showNew;
+  if (showNew) {
+    byId("fork-update-name").textContent = "Вышла " + latest.tag;
+    byId("fork-update-notes").textContent = latest.notes ? forkNotesText(latest.notes) : "Список изменений есть на странице релиза.";
+    byId("fork-update-link").href = latest.url;
+    byId("fork-update-install").textContent = "Обновить до " + latest.tag + "…";
+    byId("fork-update-install").disabled = Boolean(data.unsupported) || forkUpdate.busy;
+  }
+  const rollback = byId("fork-update-rollback");
+  rollback.hidden = !data.rollback || running;
+  rollback.textContent = "Вернуть " + data.rollback + "…";
+  rollback.disabled = Boolean(data.unsupported) || forkUpdate.busy;
+  byId("fork-update-check").disabled = forkUpdate.busy || running;
+  const s = data.state;
+  if (running) message("fork-update-message", forkUpdatePhases[s.phase] || "Обновляем…");
+  else if (data.unsupported && data.newer) message("fork-update-message", data.unsupported, true);
+  else if (data.error) message("fork-update-message", data.error, !/нет ни одного релиза/.test(data.error));
+  else if (s && s.phase === "done" && s.to === data.current && Date.now() / 1000 - s.at < 600) message("fork-update-message", (s.kind === "rollback" ? "Вернули " : "Обновлено до ") + data.current + ".");
+  else if (s && (s.phase === "rolled_back" || s.phase === "failed") && Date.now() / 1000 - s.at < 3600) message("fork-update-message", "Не получилось: " + s.message + ".", true);
+  else if (!data.newer && latest.tag) message("fork-update-message", "Стоит последняя версия.");
+  else message("fork-update-message");
+}
+async function loadForkUpdate(check) {
+  try {
+    forkUpdate.data = await request("/diagnostics/api/fork/update" + (check ? "?check=1" : ""), {}, 30000);
+    forkUpdate.waitingSince = 0;
+    renderForkUpdate();
+    if (forkUpdate.data.running) forkUpdateWatch();
+  } catch (error) {
+    // While Bridge restarts the panel has nobody to ask: keep trying for two minutes.
+    if (forkUpdate.waitingSince && Date.now() - forkUpdate.waitingSince < 120000) {
+      message("fork-update-message", "Bridge перезапускается, ждём новый процесс…");
+      forkUpdateWatch();
+      return;
+    }
+    message("fork-update-message", error.message, true);
+  }
+}
+function forkUpdateWatch() {
+  window.clearTimeout(forkUpdate.timer);
+  forkUpdate.timer = window.setTimeout(async () => {
+    await loadForkUpdate(false);
+    if (!forkUpdate.data?.running && !forkUpdate.waitingSince) loadStatus(false);
+  }, 3000);
+}
+async function forkUpdateAction(action) {
+  forkUpdate.busy = true; renderForkUpdate();
+  byId("fork-update-confirm").hidden = true;
+  message("fork-update-message", action === "install" ? "Скачиваем и проверяем релиз…" : "Готовим откат…");
+  try {
+    await post("/diagnostics/api/fork/update", { action }, 600000);
+    forkUpdate.waitingSince = Date.now();
+    forkUpdate.busy = false;
+    message("fork-update-message", forkUpdatePhases.scheduled);
+    forkUpdateWatch();
+  } catch (error) {
+    forkUpdate.busy = false;
+    renderForkUpdate();
+    message("fork-update-message", error.message, true);
+  }
+}
+function setupForkUpdate() {
+  let pending = "install";
+  const ask = (action, title, button) => {
+    pending = action;
+    byId("fork-update-confirm-title").textContent = title;
+    byId("fork-update-go").textContent = button;
+    byId("fork-update-confirm").hidden = false;
+    byId("fork-update-go").focus();
+  };
+  byId("fork-update-check").addEventListener("click", () => { message("fork-update-message", "Спрашиваем GitHub…"); loadForkUpdate(true); });
+  byId("fork-update-install").addEventListener("click", () => ask("install", "Обновить Bridge до " + forkUpdate.data.latest.tag + "?", "Обновить"));
+  byId("fork-update-rollback").addEventListener("click", () => ask("rollback", "Вернуть " + forkUpdate.data.rollback + "?", "Вернуть"));
+  byId("fork-update-cancel").addEventListener("click", () => { byId("fork-update-confirm").hidden = true; });
+  byId("fork-update-go").addEventListener("click", () => forkUpdateAction(pending));
 }

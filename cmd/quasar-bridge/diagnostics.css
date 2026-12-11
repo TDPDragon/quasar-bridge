@@ -146,6 +146,13 @@ dd { margin:4px 0 0; font-size:17px; font-weight:600; overflow-wrap:anywhere; }
 .apply-section .actions { justify-content:flex-end; }
 .confirmation { display:flex; justify-content:space-between; align-items:center; gap:20px; padding:20px; border:1px solid var(--danger-line); border-radius:8px; margin-bottom:20px; }
 .confirmation p { margin:6px 0 0; font-size:13px; }
+.fork-update-head { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; }
+.fork-update-head h3 { margin:0 0 4px; }
+.fork-update-head p { margin:0; }
+.fork-update-new { margin-top:18px; padding-top:18px; border-top:1px solid var(--line); }
+.fork-update-notes { margin:10px 0 16px; max-width:78ch; line-height:1.6; white-space:pre-line; }
+.fork-update .notice, .fork-update .confirmation { margin:16px 0 0; }
+.fork-update-foot:has(button:not([hidden])) { margin-top:16px; }
 .query-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:16px 0; }
 .chat-intro { margin-bottom:18px; }
 .chat { display:flex; flex-direction:column; height:clamp(480px,70vh,780px); height:clamp(480px,70dvh,780px); border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--surface); }
