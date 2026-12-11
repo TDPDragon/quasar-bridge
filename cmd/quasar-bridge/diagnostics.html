@@ -157,9 +157,10 @@
       <p id="ring-message" class="notice" role="status" hidden></p>
       <p id="ring-problem" class="notice error" hidden></p>
       <section class="surface ring-status" aria-labelledby="ring-status-title">
-        <div class="section-heading"><h3 id="ring-status-title">Световое кольцо</h3><span id="ring-state" class="fork-state">Загружаем…</span></div>
+        <h3 id="ring-status-title">Световое кольцо</h3><span id="ring-state" class="fork-state">Загружаем…</span>
         <p id="ring-state-text" class="muted ring-text"></p>
-        <div class="ring-status-row"><label class="switch-label"><input id="ring-enabled" type="checkbox"><span>Красить кольцо по правилам на этой странице</span></label><div class="actions"><button id="ring-refresh" type="button" class="quiet">Обновить состояние</button><button id="ring-painter-toggle" type="button" class="quiet" hidden>Остановить led-painter</button></div></div>
+        <label class="switch-label"><input id="ring-enabled" type="checkbox"><span>Красить кольцо по правилам</span></label>
+        <button id="ring-refresh" type="button" class="quiet">Обновить</button><button id="ring-painter-toggle" type="button" class="quiet" hidden>Остановить led-painter</button>
       </section>
       <form id="ring-form" novalidate>
         <div class="ring-studio">
@@ -174,36 +175,46 @@
                 <div class="ring-stage-center"><strong id="ring-scene-title"></strong><span id="ring-scene-summary"></span></div>
                 <div id="ring-handles"></div>
               </div>
+              <div id="ring-pop" class="ring-pop" role="dialog" aria-label="Цвет точки" hidden></div>
               <p id="ring-hint" class="ring-hint"></p>
+              <div class="ring-presets">
+                <div id="ring-presets" class="ring-preset-row" role="group" aria-label="Готовые виды"></div>
+                <div id="ring-preset-form" class="ring-preset-form" hidden><label for="ring-preset-name">Название вида</label><input id="ring-preset-name" type="text" maxlength="40" autocomplete="off"><button id="ring-preset-add" type="button">Сохранить вид</button></div>
+              </div>
               <div class="ring-stage-tools">
-                <label class="ring-live"><input id="ring-live" type="checkbox"><span>Показывать на колонке, пока настраиваю</span></label>
+                <label class="ring-live"><input id="ring-live" type="checkbox"><span>Показывать на колонке</span></label>
                 <label class="ring-master"><span>Общая яркость <output id="ring-brightness-value"></output></span><input id="ring-brightness" type="range" min="1" max="100"></label>
                 <button id="ring-pause" type="button">Пауза</button>
               </div>
               <p id="ring-live-note" class="ring-live-note">Показ на колонке работает с led-painter v6.</p>
-              <div class="ring-presets">
-                <p>Готовые виды: нажмите, чтобы применить к выбранному моменту</p>
-                <div id="ring-presets" class="ring-preset-row"></div>
-                <div id="ring-preset-form" class="ring-preset-form" hidden><label for="ring-preset-name">Название вида</label><input id="ring-preset-name" type="text" maxlength="40" autocomplete="off"><button id="ring-preset-add" type="button">Сохранить вид</button></div>
+            </section>
+            <section class="ring-panel" aria-label="Настройки кольца">
+              <div id="ring-tabs" class="ring-tabs" role="tablist" aria-label="Что настроить">
+                <button type="button" role="tab" data-tab="look" aria-selected="true">Вид</button><button type="button" role="tab" data-tab="events" aria-selected="false">События</button><button type="button" role="tab" data-tab="rules" aria-selected="false">Правила</button><button type="button" role="tab" data-tab="setup" aria-selected="false">Подгонка</button>
+              </div>
+              <div id="ring-inspector" class="ring-inspector ring-pane" data-pane="look" role="tabpanel" aria-label="Вид выбранного момента"></div>
+              <div class="ring-pane" data-pane="events" role="tabpanel" aria-label="События" hidden>
+                <p class="ring-pane-text">Короткий эффект поверх вида, когда что-то случилось. «Показать» проигрывает его на кольце слева.</p>
+                <div id="ring-events"></div>
+              </div>
+              <div class="ring-pane" data-pane="rules" role="tabpanel" aria-label="Цвета по правилам" hidden>
+                <p class="ring-pane-text">Свои цвета хода нейросети для отдельных правил маршрутизации. Они заменяют цвета моментов «Думает», «Отвечает» и «Ждёт»; форма и движение остаются от них.</p>
+                <div id="ring-personas"></div>
+              </div>
+              <div class="ring-pane" data-pane="setup" role="tabpanel" aria-label="Подгонка под колонку" hidden>
+                <p class="ring-pane-text">Где у кольца начало и куда идут сегменты, программа не знает. Покажите метку на колонке и подстройте, чтобы кольцо здесь и на колонке совпадали.</p>
+                <div class="ring-setup-grid">
+                  <div class="actions"><button id="ring-show-start" type="button">Показать начало</button><button id="ring-show-turn" type="button">Показать направление</button></div>
+                  <label class="ring-row"><span>Сдвиг начала</span><input id="ring-offset" type="range" min="0" max="23" step="1"><output id="ring-offset-value"></output></label>
+                  <label class="switch-label"><input id="ring-mirror" type="checkbox"><span>Сегменты идут в обратную сторону</span></label>
+                  <label class="ring-row"><span>Переход между видами</span><input id="ring-fade" type="range" min="0" max="2000" step="20"><output id="ring-fade-value"></output></label>
+                  <label class="switch-label"><input id="ring-gamma" type="checkbox"><span>Цвета как на экране</span></label>
+                  <p class="muted small ring-setup-note">Светодиоды показывают тёмные и смешанные цвета ярче, чем экран. С этой настройкой цвета ближе к тому, что вы видите здесь, но малахит станет чуть темнее.</p>
+                </div>
               </div>
             </section>
-            <section id="ring-inspector" class="ring-inspector" aria-label="Настройка вида"></section>
           </div>
         </div>
-        <section class="surface fork-card" aria-labelledby="ring-events-title"><div class="section-heading"><h3 id="ring-events-title">События</h3></div><p class="muted fork-text">Короткий эффект поверх текущего вида, когда что-то произошло. Изменения сразу проигрываются на кольце выше.</p><div id="ring-events"></div></section>
-        <section class="surface fork-card" aria-labelledby="ring-personas-title"><div class="section-heading"><h3 id="ring-personas-title">Цвета по правилу маршрутизации</h3></div><p class="muted fork-text">Ход нейросети можно красить по-разному в зависимости от того, какое правило отправило ей фразу. Эти цвета заменяют цвета моментов «Думает», «Отвечает» и «Ждёт»; форма и движение остаются от них.</p><div id="ring-personas"></div></section>
-        <details class="surface fork-card ring-setup">
-          <summary>Подгонка под колонку</summary>
-          <p class="muted fork-text">Где у кольца начало и в какую сторону идут сегменты, программа не знает. Покажите метку на колонке и подстройте, чтобы кольцо здесь и на колонке совпадали.</p>
-          <div class="ring-setup-grid">
-            <div class="actions"><button id="ring-show-start" type="button">Показать начало на колонке</button><button id="ring-show-turn" type="button">Показать направление</button></div>
-            <label class="ring-row"><span>Сдвиг начала</span><input id="ring-offset" type="range" min="0" max="23" step="1"><output id="ring-offset-value"></output></label>
-            <label class="switch-label"><input id="ring-mirror" type="checkbox"><span>Сегменты идут в обратную сторону</span></label>
-            <label class="ring-row"><span>Переход между видами</span><input id="ring-fade" type="range" min="0" max="2000" step="20"><output id="ring-fade-value"></output></label>
-            <label class="switch-label"><input id="ring-gamma" type="checkbox"><span>Цвета как на экране</span></label>
-            <p class="muted small ring-setup-note">Светодиоды показывают тёмные и смешанные цвета ярче, чем экран. С этой настройкой цвета ближе к тому, что вы видите здесь, но малахит станет чуть темнее. Проверьте с показом на колонке.</p>
-          </div>
-        </details>
         <div class="save-bar"><div><strong id="ring-dirty">Нет несохранённых изменений</strong><span class="muted small">Сохранённые правила действуют сразу, без перезапуска.</span></div><div class="actions"><button id="ring-defaults" type="button" class="quiet" disabled>По умолчанию</button><button id="ring-discard" type="button" class="quiet" disabled>Отменить правки</button><button id="ring-save" type="submit" class="primary" disabled>Сохранить</button></div></div>
       </form>
     </section>

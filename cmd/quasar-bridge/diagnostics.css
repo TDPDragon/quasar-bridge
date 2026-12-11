@@ -581,3 +581,91 @@ button.screen-source-btn:hover,.screen-source button:hover { background:rgba(255
 .screen-scenes-list .ring-seg { flex-wrap:wrap; }
 #screen-scenes-live { padding:0 22px; }
 .screen-scenes-live { margin:0 0 8px; }
+
+/* Кольцо: одна рабочая область без прокрутки — кольцо слева, панель с вкладками справа. */
+#ring .ring-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding:6px 16px; margin-bottom:8px; }
+#ring .ring-status h3 { margin:0; font-size:15px; }
+#ring .ring-status .ring-text { flex:1 1 280px; min-width:0; margin:0; font-size:12.5px; line-height:1.4; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#ring .ring-status .switch-label { font-size:13px; }
+#ring .ring-status button { min-height:32px; padding:4px 12px; font-size:13px; }
+#ring .ring-studio { margin-bottom:12px; }
+#ring .ring-flow { padding:8px 14px 0; }
+#ring .ring-scenes::before { top:19px; }
+#ring .ring-scene { gap:4px; padding:2px 4px 8px; font-size:12.5px; }
+#ring .ring-scene canvas { width:30px; height:30px; }
+#ring .ring-play { min-height:34px; padding:5px 14px; margin:0 2px 8px 12px; }
+#ring .ring-bench { grid-template-columns:minmax(0,1fr) 420px; }
+#ring .ring-stage-side { position:relative; padding:8px 18px 12px; display:flex; flex-direction:column; }
+#ring .ring-stage { width:min(100%, 400px, max(260px, calc(100vh - 560px))); }
+#ring .ring-hint { margin:0 auto 8px; min-height:0; max-width:none; }
+#ring .ring-presets { margin:0 0 10px; }
+#ring .ring-preset-row { gap:6px; justify-content:center; }
+#ring .ring-preset { min-height:30px; padding:3px 10px 3px 4px; font-size:12.5px; gap:6px; }
+#ring .ring-preset i { width:20px; height:20px; }
+#ring .ring-preset-remove { min-height:30px; }
+#ring .ring-preset.add { padding-left:10px; }
+#ring .ring-preset-form { justify-content:center; margin-top:8px; }
+#ring .ring-stage-tools { margin-top:auto; padding-top:10px; }
+#ring .ring-stage-tools button { min-height:34px; padding:5px 14px; }
+#ring .ring-live-note { display:none; }
+#ring .ring-live:has(input:disabled) { cursor:help; }
+.ring-panel { display:flex; flex-direction:column; min-width:0; background:var(--surface); border:1px solid var(--line); border-left:0; border-radius:0 0 14px 0; }
+.ring-tabs { display:flex; gap:2px; padding:4px 10px 0; border-bottom:1px solid var(--line); }
+.ring-tabs button { flex:1; min-height:34px; padding:6px 8px; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); font-size:13.5px; font-weight:400; }
+.ring-tabs button:hover { background:none; color:var(--ink); }
+.ring-tabs button[aria-selected="true"] { color:var(--ink); border-bottom-color:var(--accent); font-weight:700; }
+.ring-pane { flex:1; min-height:0; max-height:max(360px, calc(100vh - 420px)); overflow:auto; }
+#ring .ring-inspector { border:0; border-radius:0; background:none; }
+#ring .ring-part { padding:8px 18px 9px; }
+#ring .ring-part h4 { margin:0 0 6px; font-size:12px; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+#ring .ring-seg button { min-height:30px; padding:4px 10px; font-size:13px; }
+#ring .ring-seg.grid2 button { flex:1 1 auto; }
+#ring .ring-row { grid-template-columns:110px minmax(0,1fr) 52px; gap:10px; margin-top:6px; font-size:13px; }
+#ring .ring-row input[type=range] { min-height:26px; }
+#ring .ring-part > .ring-seg + .ring-seg, #ring .ring-part > .ring-row + .ring-seg { margin-top:6px; }
+#ring .ring-note { margin-top:6px; font-size:12px; line-height:1.4; }
+#ring .ring-grad { margin:10px 0 4px; }
+#ring .ring-gradbar { height:26px; margin-bottom:18px; }
+.ring-pane-text { margin:0; padding:12px 18px; font-size:12.5px; line-height:1.5; color:var(--muted); }
+.ring-pane .ring-event { grid-template-columns:minmax(0,1fr) 40px auto; gap:6px 8px; padding:8px 18px; font-size:13px; }
+.ring-pane .ring-event>label { grid-column:1 / -1; }
+.ring-pane .ring-event.off select,.ring-pane .ring-event.off input[type=color],.ring-pane .ring-event.off button { display:none; }
+.ring-pane .ring-event select { min-height:32px; padding:4px 8px; font-size:12.5px; }
+.ring-pane .ring-event input[type=color] { width:40px; height:32px; min-height:32px; }
+.ring-pane .ring-event button, .ring-pane .ring-persona>button { min-height:32px; padding:4px 10px; font-size:12.5px; }
+.ring-pane .ring-persona { grid-template-columns:1fr auto; gap:8px 12px; padding:10px 18px; font-size:13px; }
+.ring-pane .ring-persona .ring-grad { grid-column:1 / -1; grid-row:2; }
+.ring-pane .ring-persona>button { grid-column:2; grid-row:1; align-self:center; }
+.ring-pane .ring-persona>.small { grid-column:1 / -1; }
+.ring-pane .ring-setup-grid { padding:0 18px 16px; gap:10px; }
+.ring-pane .ring-setup-grid .ring-row { grid-template-columns:150px minmax(0,1fr) 56px; }
+.ring-pane .ring-setup-note { margin:0; }
+/* Окошко у точки на кольце */
+.ring-pop { position:absolute; z-index:6; display:flex; align-items:center; gap:8px; padding:6px 6px 6px 8px; border:1px solid rgba(255,255,255,.14); border-radius:10px; background:#141b1e; color:var(--stage-ink); box-shadow:0 12px 30px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4); font-size:13px; }
+.ring-pop[data-full="1"] { display:block; width:248px; padding:10px 12px 12px; }
+.ring-pop::before { content:""; position:absolute; left:var(--arrow,50%); width:10px; height:10px; margin-left:-5px; background:#141b1e; border:1px solid rgba(255,255,255,.14); transform:rotate(45deg); }
+.ring-pop[data-place="below"]::before { top:-6px; border-right:0; border-bottom:0; }
+.ring-pop[data-place="above"]::before { bottom:-6px; border-left:0; border-top:0; }
+.ring-pop button { min-height:30px; font-size:12.5px; font-weight:400; }
+.ring-pop-chip { width:24px; height:24px; min-height:0 !important; padding:0; border-radius:50%; border:2px solid #05090b; box-shadow:0 0 0 1.5px rgba(255,255,255,.5); }
+.ring-pop-code { color:var(--stage-muted); font-size:12px; }
+.ring-pop-remove { padding:3px 10px; border:1px solid rgba(255,120,110,.5); border-radius:999px; background:transparent; color:#ff9a90; }
+button.ring-pop-remove:hover:not(:disabled) { background:rgba(255,90,80,.12); border-color:#ff9a90; }
+.ring-pop-remove:disabled { opacity:.4; cursor:default; }
+.ring-pop-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+.ring-pop-close { width:26px; height:26px; min-height:0 !important; padding:0; border:0; border-radius:50%; background:transparent; color:var(--stage-muted); font-size:17px !important; line-height:1; }
+.ring-pop-close:hover { background:rgba(255,255,255,.08); color:var(--stage-ink); }
+.ring-pop-row { display:flex; align-items:center; gap:8px; }
+.ring-pop-row input[type=color] { width:38px; height:32px; min-height:32px; padding:2px; border-color:rgba(255,255,255,.14); background:transparent; cursor:pointer; }
+.ring-pop-label { color:var(--stage-muted); font-size:12px; }
+.ring-pop-row input[type=text] { flex:1; min-width:0; min-height:32px; padding:4px 8px; font:13px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; text-transform:uppercase; background:transparent; color:var(--stage-ink); border:1px solid rgba(255,255,255,.18); border-radius:7px; }
+.ring-pop-row input.bad { border-color:#ff7a6e; }
+.ring-pop-swatches { display:grid; grid-template-columns:repeat(10,1fr); gap:5px; margin:10px 0; }
+.ring-pop-swatches button { aspect-ratio:1; width:100%; min-height:0 !important; padding:0; border-radius:50%; border:1px solid rgba(255,255,255,.2); }
+.ring-pop-swatches button[aria-pressed="true"] { box-shadow:0 0 0 2px #fff; }
+.ring-pop-foot { display:flex; justify-content:flex-end; }
+@media (max-width: 1100px) {
+  #ring .ring-bench { grid-template-columns:1fr; }
+  .ring-panel { border-left:1px solid var(--line); border-radius:0 0 14px 14px; }
+  .ring-pane { max-height:none; }
+}

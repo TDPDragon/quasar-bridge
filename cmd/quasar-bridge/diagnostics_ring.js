@@ -40,7 +40,7 @@ const ringStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ringView = {
   data: null, draft: null, rules: [], busy: false, scene: "llm_thinking", stop: 0, personaStop: new Map(),
   view: null, playing: 0, paused: ringStill, fx: null, fade: null, peek: null, frozen: 1700, redraw: true, thumbsAt: 0, raf: 0,
-  live: false, liveTimer: 0, liveBusy: false, liveAgain: false, liveKeep: 0, grad: null
+  live: false, liveTimer: 0, liveBusy: false, liveAgain: false, liveKeep: 0, grad: null, pop: null
 };
 
 function ringClone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -273,18 +273,29 @@ function ringGradientCSS(stops, kind) {
 function ringStopButton(stops, index, className, measure, hooks) {
   const node = ringButton(className);
   node.dataset.key = className + ":" + index;
-  node.setAttribute("aria-label", "Цвет " + (index + 1) + " из " + stops.length + ". Стрелки двигают, Delete удаляет.");
+  node.setAttribute("aria-label", "Цвет " + (index + 1) + " из " + stops.length + ". Стрелки двигают, Enter открывает цвет, Delete удаляет.");
   node.addEventListener("pointerdown", event => {
     event.preventDefault(); event.stopPropagation(); node.focus(); node.setPointerCapture(event.pointerId);
     hooks.select(index);
-    const move = moveEvent => { stops[index].at = measure(moveEvent); hooks.moved(); };
-    const up = () => { node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", up); };
+    const x0 = event.clientX, y0 = event.clientY;
+    let dragged = false;
+    const move = moveEvent => {
+      if (!dragged && Math.hypot(moveEvent.clientX - x0, moveEvent.clientY - y0) < 4) return;
+      if (!dragged) { dragged = true; hooks.dragStart?.(); }
+      stops[index].at = measure(moveEvent); hooks.moved();
+    };
+    const up = upEvent => {
+      node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", up);
+      if (!dragged && upEvent.type === "pointerup") hooks.tap?.(index);
+    };
     node.addEventListener("pointermove", move); node.addEventListener("pointerup", up); node.addEventListener("pointercancel", up);
   });
-  node.addEventListener("dblclick", () => ringRemoveStop(stops, index, hooks));
+  // On the ring a double click opens the colour; on the bar it removes the stop, as before.
+  node.addEventListener("dblclick", () => { if (hooks.double) hooks.double(index); else ringRemoveStop(stops, index, hooks); });
   node.addEventListener("keydown", event => {
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); stops[index].at = ringRound(ringFrac(stops[index].at + (event.key === "ArrowRight" ? 1 : -1) / 48)); hooks.moved(); }
     if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); ringRemoveStop(stops, index, hooks); }
+    if (event.key === "Enter" && hooks.double) { event.preventDefault(); hooks.double(index); }
   });
   node.addEventListener("focus", () => hooks.select(index));
   return node;
@@ -334,10 +345,87 @@ function ringStopsEditor(stops, hooks, swatches) {
 }
 const ringSceneHooks = {
   selected: () => Math.min(ringView.stop, ringLook().colors.length - 1),
-  select: index => { if (ringView.stop !== index) { ringView.stop = index; ringPlaceStops(); } },
+  select: index => { if (ringView.stop !== index) { ringView.stop = index; if (ringView.pop && ringView.pop.index !== index) ringView.pop = null; renderRingPop(); ringPlaceStops(); } },
   moved: () => { ringPlaceStops(); ringChanged(); },
-  rebuilt: () => { renderRingEditor(); ringChanged(); }
+  rebuilt: () => { renderRingEditor(); ringChanged(); },
+  dragStart: () => ringClosePop(),
+  // Points on the ring: a click shows a small menu, a double click the colour itself.
+  tap: index => { ringView.pop = { index, full: Boolean(ringView.pop?.full && ringView.pop.index === index) }; renderRingPop(); },
+  double: index => { ringView.pop = { index, full: true }; renderRingPop(); byId("ring-pop").querySelector("input[type=text]")?.select(); }
 };
+
+/* ---------- popover next to a point on the ring ---------- */
+function ringClosePop() { if (!ringView.pop) return; ringView.pop = null; renderRingPop(); }
+function renderRingPop() {
+  const host = byId("ring-pop"), look = ringLook(), pop = ringView.pop;
+  const stop = pop && ringOnRing() ? look.colors[pop.index] : null;
+  host.hidden = !stop;
+  if (!stop) { ringView.pop = null; host.replaceChildren(); return; }
+  const stops = look.colors, index = pop.index, hooks = ringSceneHooks;
+  const recolor = color => { stops[index].color = color; hooks.moved(); syncPop(); };
+  const remove = ringButton("ring-pop-remove", "Удалить");
+  remove.disabled = stops.length < 2; remove.title = stops.length < 2 ? "Последний цвет удалить нельзя" : "Убрать этот цвет";
+  remove.addEventListener("click", () => { ringView.pop = null; ringRemoveStop(stops, index, hooks); });
+  const chip = ringButton("ring-pop-chip"); chip.setAttribute("aria-label", "Изменить цвет"); chip.title = "Изменить цвет (двойной щелчок по точке)";
+  chip.addEventListener("click", () => hooks.double(index));
+  let syncPop;
+  if (!pop.full) {
+    const code = element("code", "ring-pop-code");
+    host.replaceChildren(chip, code, remove);
+    host.dataset.full = "";
+    syncPop = () => { chip.style.background = stops[index].color; code.textContent = stops[index].color; };
+  } else {
+    const head = element("div", "ring-pop-head"), close = ringButton("ring-pop-close", "×");
+    close.setAttribute("aria-label", "Закрыть"); close.addEventListener("click", ringClosePop);
+    head.append(element("strong", "", "Цвет " + (index + 1) + " из " + stops.length), close);
+    const row = element("div", "ring-pop-row"), picker = element("input"), hex = element("input");
+    picker.type = "color"; picker.setAttribute("aria-label", "Выбрать цвет");
+    picker.addEventListener("input", () => recolor(picker.value.toUpperCase()));
+    hex.type = "text"; hex.maxLength = 7; hex.spellcheck = false; hex.autocomplete = "off"; hex.setAttribute("aria-label", "HEX");
+    const apply = () => {
+      const value = hex.value.trim().replace(/^#?/, "#").toUpperCase();
+      const ok = /^#[0-9A-F]{6}$/.test(value) || /^#[0-9A-F]{3}$/.test(value);
+      hex.classList.toggle("bad", !ok);
+      if (ok) recolor(value.length === 4 ? "#" + [...value.slice(1)].map(c => c + c).join("") : value);
+    };
+    hex.addEventListener("input", () => { if (/^#?[0-9a-f]{6}$/i.test(hex.value.trim())) apply(); else hex.classList.remove("bad"); });
+    hex.addEventListener("change", apply);
+    hex.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); apply(); if (!hex.classList.contains("bad")) ringClosePop(); } });
+    row.append(picker, element("span", "ring-pop-label", "HEX"), hex);
+    const swatches = element("div", "ring-pop-swatches"); swatches.setAttribute("role", "group"); swatches.setAttribute("aria-label", "Быстрые цвета");
+    for (const color of ringSwatches) {
+      const node = ringButton(); node.style.background = color; node.setAttribute("aria-label", "Цвет " + color);
+      node.addEventListener("click", () => recolor(color));
+      swatches.append(node);
+    }
+    const foot = element("div", "ring-pop-foot"); foot.append(remove);
+    host.replaceChildren(head, row, swatches, foot);
+    host.dataset.full = "1";
+    syncPop = () => {
+      picker.value = stops[index].color.toLowerCase();
+      if (document.activeElement !== hex) { hex.value = stops[index].color; hex.classList.remove("bad"); }
+      for (const node of swatches.children) node.setAttribute("aria-pressed", String(node.getAttribute("aria-label") === "Цвет " + stops[index].color));
+    };
+  }
+  syncPop();
+  ringPlacePop();
+}
+// Keeps the popover beside its point: outside the ring, on the side with room.
+function ringPlacePop() {
+  const host = byId("ring-pop"), pop = ringView.pop;
+  if (host.hidden || !pop) return;
+  const handle = byId("ring-handles").children[pop.index], side = host.parentElement;
+  if (!handle) return;
+  const h = handle.getBoundingClientRect(), box = side.getBoundingClientRect();
+  const cx = h.left + h.width / 2 - box.left, cy = h.top + h.height / 2 - box.top;
+  const width = host.offsetWidth, height = host.offsetHeight, gap = 18;
+  const below = cy + gap + height < box.height - 8 || cy - gap - height < 8;
+  const x = Math.max(8, Math.min(box.width - width - 8, cx - width / 2));
+  const y = below ? cy + gap : cy - gap - height;
+  host.style.left = x + "px"; host.style.top = y + "px";
+  host.dataset.place = below ? "below" : "above";
+  host.style.setProperty("--arrow", Math.max(14, Math.min(width - 14, cx - x)) + "px");
+}
 function ringAngle(event) {
   const box = byId("ring-stage").getBoundingClientRect();
   return ringRound(ringFrac(Math.round(ringFrac(Math.atan2(event.clientY - box.top - box.height / 2, event.clientX - box.left - box.width / 2) / RING_TURN + .25) * 48) / 48));
@@ -353,6 +441,7 @@ function ringPlaceStops() {
     node.style.background = stop.color; node.setAttribute("aria-pressed", String(index === ringView.stop));
   });
   if (ringView.grad) ringView.grad.place();
+  if (ringView.pop) ringPlacePop();
   ringView.redraw = true;
 }
 
@@ -385,7 +474,7 @@ function ringStage() {
   byId("ring-scene-title").textContent = ringView.peek ? ringView.peek.title : scene.full;
   byId("ring-scene-summary").textContent = ringView.peek ? "Так ход нейросети выглядит для этого правила." : ringLookSummary(ringView.draft.scenes[scene.id], scene.id);
   const look = ringLook();
-  byId("ring-hint").textContent = ringView.view || ringView.peek ? "" : ringOnRing() ? "Точки вокруг кольца — цвета градиента. Тяните их; щелчок по кольцу добавляет цвет, двойной по точке убирает."
+  byId("ring-hint").textContent = ringView.view || ringView.peek ? "" : ringOnRing() ? "Тяните точки · щелчок по кольцу — новый цвет · по точке — удалить · двойной — HEX"
     : look.owner === "alice" ? "Этот момент рисует Яндекс. Выберите «Свой вид», чтобы настроить его."
     : look.owner === "off" ? "В этот момент кольцо погашено: анимация Алисы не видна."
     : "Цвета сменяются во времени: их порядок задаётся на полосе справа.";
@@ -394,7 +483,9 @@ function ringStage() {
   const live = byId("ring-live"), can = ringCanShow();
   live.disabled = !can; live.checked = ringView.live && can;
   byId("ring-live-note").hidden = can;
+  live.closest("label").title = can ? "Кольцо на колонке повторяет то, что вы настраиваете здесь" : "Показ на колонке работает с led-painter v6";
   byId("ring-handles").hidden = !ringOnRing();
+  if (!ringOnRing() && ringView.pop) ringClosePop();
   ringView.redraw = true;
 }
 function ringCrossfade(from) { if (ringView.draft.fade_ms > 0) ringView.fade = { from, start: performance.now() }; }
@@ -431,37 +522,40 @@ function renderRingInspector() {
   const note = text => element("p", "ring-note", text);
   const owners = [["alice", "Яндекс, как обычно"], ["mine", "Свой вид"]];
   if (!idle) owners.push(["off", "Погасить"]);
-  const parts = [ringPart("Кто рисует этот момент", false,
+  const parts = [ringPart("Кто рисует", false,
     ringSegment("owner", "Кто рисует", look.owner, owners, value => { look.owner = value; if (idle && look.shape === "alice") look.shape = "full"; rebuild(); }),
-    mine ? null : note(look.owner === "off" ? "Кольцо в этот момент тёмное, анимация Алисы спрятана. Настройки ниже не действуют." : "Кольцо остаётся у Алисы, настройки ниже не действуют."))];
-  ringView.grad = ringStopsEditor(look.colors, ringSceneHooks, true);
-  parts.push(ringPart("Цвет", !mine, ringView.grad,
-    ringSegment("spread", "Как распределить цвета", look.spread, [["ring", "Градиент по кругу"], ["time", "Смена во времени"]], value => { look.spread = value; rebuild(); }),
+    mine ? null : note(look.owner === "off" ? "Кольцо в этот момент тёмное, анимация Алисы спрятана." : "Кольцо остаётся у Алисы. Выберите «Свой вид» или готовый вид под кольцом."))];
+  // On the ring the colours are its points; the bar is only for colours that change in time.
+  ringView.grad = look.spread === "time" ? ringStopsEditor(look.colors, ringSceneHooks, true) : null;
+  parts.push(ringPart("Цвет", !mine,
+    ringSegment("spread", "Как распределить цвета", look.spread, [["ring", "По кругу"], ["time", "Во времени"]], value => { look.spread = value; rebuild(); }),
+    ringView.grad,
     look.spread === "time" ? ringRange("cycle", "Полный цикл", look.cycle_ms / 1000, 1, 30, .5, value => ringNumber(value) + " с", value => { look.cycle_ms = Math.round(value * 1000); touch(); }) : null,
-    look.colors.length === 1 ? note("Сейчас цвет один. Щёлкните по полосе или по кольцу, чтобы добавить второй и получить градиент.") : null,
-    ringView.scene.startsWith("llm_") && Object.keys(ringView.draft.personas).length ? note("Для отдельных правил маршрутизации заданы свои цвета, они заменяют эти. Список ниже на странице.") : null));
+    look.spread === "ring" ? note(look.colors.length === 1 ? "Один цвет. Щёлкните по кольцу, чтобы добавить второй и получить градиент." : "Цвета — точки на кольце: тяните, щёлкайте, двойной щелчок — HEX.") : null,
+    ringView.scene.startsWith("llm_") && Object.keys(ringView.draft.personas).length ? note("Для некоторых правил заданы свои цвета — вкладка «Правила».") : null));
   parts.push(ringPart("Форма", !mine,
-    ringSegment("shape", "Форма", look.shape, [["full", "Всё кольцо"], ["comet", "Огоньки"], ["arc", "Дуги"], ["alice", "Анимация Алисы", idle ? "В тишине Алиса ничего не рисует" : ""]], value => {
+    ringSegment("shape", "Форма", look.shape, [["full", "Кольцо"], ["comet", "Огоньки"], ["arc", "Дуги"], ["alice", "Как Алиса", idle ? "В тишине Алиса ничего не рисует" : ""]], value => {
       look.shape = value;
       if ((value === "comet" || value === "arc") && !look.rotate.on) look.rotate.on = true;
       rebuild();
     }),
     moving ? ringRange("count", "Сколько", look.count, 1, 6, 1, String, value => { look.count = value; touch(); }) : null,
     moving ? ringRange("size", look.shape === "comet" ? "Длина хвоста" : "Длина дуги", look.size, 5, look.shape === "comet" ? 100 : 50, 1, value => value + "%", value => { look.size = value; touch(); }) : null,
-    look.shape === "alice" ? note("Яркость каждого сегмента берётся из анимации Алисы, цвет — ваш. Кольцо «говорит» вместе с голосом.") : null));
-  parts.push(ringPart("Движение", !mine,
-    ringSwitch("rotate", "Вращение", look.rotate.on, value => { look.rotate.on = value; rebuild(); }),
-    look.rotate.on ? ringSub(
-      ringRange("rotate-period", "Один оборот", look.rotate.period_ms / 1000, .4, 12, .1, value => ringNumber(value) + " с", value => { look.rotate.period_ms = Math.round(value * 1000); touch(); }),
-      ringSegment("rotate-dir", "Направление", look.rotate.dir, [[1, "По часовой"], [-1, "Против часовой"]], value => { look.rotate.dir = value; rebuild(); })) : null,
-    ringSwitch("breathe", "Дыхание", look.breathe.on, value => { look.breathe.on = value; rebuild(); }),
-    look.breathe.on ? ringSub(
-      ringRange("breathe-period", "Вдох и выдох", look.breathe.period_ms / 1000, .8, 10, .1, value => ringNumber(value) + " с", value => { look.breathe.period_ms = Math.round(value * 1000); touch(); }),
-      ringRange("breathe-depth", "Глубина", look.breathe.depth, 10, 100, 1, value => value + "%", value => { look.breathe.depth = value; touch(); })) : null,
-    ringSwitch("sparkle", "Мерцание", look.sparkle.on, value => { look.sparkle.on = value; rebuild(); }),
-    look.sparkle.on ? ringSub(ringRange("sparkle-amount", "Сила", look.sparkle.amount, 10, 100, 1, value => value + "%", value => { look.sparkle.amount = value; touch(); })) : null,
-    look.rotate.on && !moving && (look.spread === "time" || look.colors.length === 1) ? note("Вращение сейчас не видно: цвет один на всё кольцо. Добавьте второй цвет по кругу или выберите форму «Огоньки».") : null));
-  parts.push(ringPart("Яркость этого вида", !mine, ringRange("level", "Яркость", look.level, 1, 100, 1, value => value + "%", value => { look.level = value; touch(); })));
+    look.shape === "alice" ? note("Яркость сегментов — из анимации Алисы, цвет — ваш.") : null));
+  const motions = element("div", "ring-seg ring-toggles"); motions.setAttribute("role", "group"); motions.setAttribute("aria-label", "Движение");
+  for (const [key, text] of [["rotate", "Вращение"], ["breathe", "Дыхание"], ["sparkle", "Мерцание"]]) {
+    const node = ringButton("", text); node.dataset.key = "motion:" + key; node.setAttribute("aria-pressed", String(look[key].on));
+    node.addEventListener("click", () => { look[key].on = !look[key].on; rebuild(); });
+    motions.append(node);
+  }
+  parts.push(ringPart("Движение", !mine, motions,
+    look.rotate.on ? ringRange("rotate-period", "Оборот", look.rotate.period_ms / 1000, .4, 12, .1, value => ringNumber(value) + " с", value => { look.rotate.period_ms = Math.round(value * 1000); touch(); }) : null,
+    look.rotate.on ? ringSegment("rotate-dir", "Направление", look.rotate.dir, [[1, "По часовой"], [-1, "Против часовой"]], value => { look.rotate.dir = value; rebuild(); }) : null,
+    look.breathe.on ? ringRange("breathe-period", "Вдох и выдох", look.breathe.period_ms / 1000, .8, 10, .1, value => ringNumber(value) + " с", value => { look.breathe.period_ms = Math.round(value * 1000); touch(); }) : null,
+    look.breathe.on ? ringRange("breathe-depth", "Глубина", look.breathe.depth, 10, 100, 1, value => value + "%", value => { look.breathe.depth = value; touch(); }) : null,
+    look.sparkle.on ? ringRange("sparkle-amount", "Мерцание", look.sparkle.amount, 10, 100, 1, value => value + "%", value => { look.sparkle.amount = value; touch(); }) : null,
+    look.rotate.on && !moving && (look.spread === "time" || look.colors.length === 1) ? note("Вращение не видно: цвет один на всё кольцо. Добавьте второй цвет или возьмите «Огоньки».") : null,
+    ringRange("level", "Яркость вида", look.level, 1, 100, 1, value => value + "%", value => { look.level = value; touch(); })));
   host.replaceChildren(...parts);
   if (focused) host.querySelector('[data-key="' + focused + '"]')?.focus();
 }
@@ -471,7 +565,7 @@ function renderRingEditor() {
   ringView.stop = Math.min(ringView.stop, look.colors.length - 1);
   renderRingInspector();
   byId("ring-handles").replaceChildren(...look.colors.map((_, index) => ringStopButton(look.colors, index, "ring-handle", ringAngle, ringSceneHooks)));
-  ringPlaceStops(); ringStage();
+  ringPlaceStops(); ringStage(); renderRingPop();
 }
 // Call after any edit of the draft.
 function ringChanged() {
@@ -492,6 +586,7 @@ function renderRingPresets() {
     const node = ringButton("ring-preset"), dot = element("i");
     dot.style.background = ringGradientCSS(preset.look.colors, "conic");
     node.append(dot, element("span", "", preset.name));
+    node.title = "Применить к моменту «" + (ringScenes.find(item => item.id === ringView.scene)?.title || "") + "»";
     node.addEventListener("click", () => ringApplyLook(preset.look));
     if (!own) return node;
     const group = element("span", "ring-preset-own"), remove = ringButton("ring-preset-remove", "×");
@@ -500,7 +595,7 @@ function renderRingPresets() {
     group.append(node, remove);
     return group;
   };
-  const add = ringButton("ring-preset add", "Сохранить текущий вид");
+  const add = ringButton("ring-preset add", "+ Сохранить вид");
   add.disabled = ringLook().owner !== "mine" || ringView.draft.presets.length >= 24;
   add.addEventListener("click", () => { byId("ring-preset-form").hidden = false; byId("ring-preset-name").value = "Мой вид " + (ringView.draft.presets.length + 1); byId("ring-preset-name").select(); });
   byId("ring-presets").replaceChildren(...ringBuiltins.map(preset => pill(preset, false)), ...ringView.draft.presets.map(preset => pill(preset, true)), add);
@@ -559,7 +654,6 @@ function ringPersonaRow(rule) {
   const editor = ringStopsEditor(stops, hooks, false), show = ringButton("", "Показать");
   show.addEventListener("click", () => {
     ringStopPlay(); ringView.peek = { look: look(), title, until: performance.now() + 6000 }; ringStage();
-    byId("ring-stage").scrollIntoView({ block: "center", behavior: ringStill ? "auto" : "smooth" });
     if (ringView.live) ringSend({ scene: look(), seconds: 6, ...ringWiring() });
   });
   row.append(editor, show);
@@ -624,7 +718,7 @@ function renderRing() {
   if (!data || !draft) return;
   const painter = data.painter || {}, [stateName, on, stateText] = ringPainterText(painter);
   const badge = byId("ring-state"); badge.textContent = stateName; badge.classList.toggle("on", on);
-  byId("ring-state-text").textContent = stateText;
+  byId("ring-state-text").textContent = stateText; byId("ring-state-text").title = stateText;
   const toggle = byId("ring-painter-toggle");
   toggle.hidden = !painter.installed;
   toggle.textContent = painter.stopped ? "Запустить led-painter" : "Остановить led-painter";
@@ -685,6 +779,11 @@ async function ringShowMark(turning) {
     message("ring-message", turning ? "На колонке восемь секунд бежит белый огонёк. Если он идёт против часовой стрелки, включите «Сегменты идут в обратную сторону»." : "На колонке восемь секунд горит белая точка: это начало кольца. Двигайте «Сдвиг начала», пока она не встанет туда, где вам удобно, например спереди.");
 }
 
+// The panel next to the ring: the look of a moment, events, per-rule colours, fitting.
+function ringShowTab(tab) {
+  for (const node of byId("ring-tabs").children) node.setAttribute("aria-selected", String(node.dataset.tab === tab));
+  for (const pane of document.querySelectorAll("#ring .ring-pane")) pane.hidden = pane.dataset.pane !== tab;
+}
 function setupRing() {
   if (!byId("ring-form")) return;
   const edit = (id, kind, apply) => byId(id).addEventListener(kind, event => { apply(event.target); ringView.redraw = true; ringSaveBar(); ringLiveSoon(); });
@@ -709,9 +808,22 @@ function setupRing() {
   byId("ring-canvas").addEventListener("pointerdown", event => {
     if (!ringView.draft || !ringOnRing()) return;
     const box = byId("ring-stage").getBoundingClientRect(), distance = Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) / box.width;
-    if (Math.abs(distance - ringGeo.ring) < .05) ringAddStop(ringLook().colors, ringAngle(event), ringSceneHooks);
+    if (Math.abs(distance - ringGeo.ring) < .05) {
+      const stops = ringLook().colors, before = stops.length;
+      ringAddStop(stops, ringAngle(event), ringSceneHooks);
+      if (stops.length > before) ringSceneHooks.tap(stops.length - 1);
+    } else ringClosePop();
   });
-  window.addEventListener("resize", () => { ringView.redraw = true; });
+  document.addEventListener("pointerdown", event => {
+    if (!ringView.pop || event.target.closest("#ring-pop, #ring-handles, #ring-canvas")) return;
+    ringClosePop();
+  });
+  document.addEventListener("keydown", event => { if (event.key === "Escape" && ringView.pop && state.page === "ring") ringClosePop(); });
+  byId("ring-tabs").addEventListener("click", event => {
+    const tab = event.target.closest("[data-tab]");
+    if (tab) ringShowTab(tab.dataset.tab);
+  });
+  window.addEventListener("resize", () => { ringView.redraw = true; ringPlacePop(); });
   // A preview must not outlive the page that asked for it.
   document.addEventListener("visibilitychange", () => { if (document.hidden) ringLiveStop(); });
   window.addEventListener("pagehide", () => ringLiveStop());
