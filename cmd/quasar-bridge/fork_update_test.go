@@ -84,7 +84,7 @@ func forkTestServer(t *testing.T, tag string, archive []byte, sum string) *forkU
 func TestForkUpdateCheckAndDownload(t *testing.T) {
 	const tag = "v0.8.2-maxfork.6.0"
 	archive := forkTestArchive(t, map[string]string{
-		"./quasar-bridge": "#!/bin/sh\necho " + tag + "\n",
+		"./quasar-bridge": "#!/bin/sh\n[ \"$1\" = -v ] && echo " + tag + "\n",
 		"led-painter":     "painter",
 		"VERSION":         tag + "\n",
 		"NOTES.md":        "- Экран\n",

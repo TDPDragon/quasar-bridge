@@ -451,7 +451,7 @@ func checkForkStage(ctx context.Context, stage, tag string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "-version").Output()
+	out, err := exec.CommandContext(ctx, bin, "-v").Output()
 	if err != nil || strings.TrimSpace(string(out)) != tag {
 		return fmt.Errorf("Новый Bridge не запускается на этой колонке (%q).", strings.TrimSpace(string(out)))
 	}
