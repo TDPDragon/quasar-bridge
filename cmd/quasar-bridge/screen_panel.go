@@ -1009,6 +1009,9 @@ func (c *screenControl) gifHandler() http.Handler {
 			return
 		}
 		slog.Info("screen_gif_fetch", "name", name, "agent", r.UserAgent())
+		if m := screenVersioned.FindStringSubmatch(name); m != nil {
+			name = m[1] + ".gif" // live-0.v<stamp>.gif is the file live-0.gif
+		}
 		w.Header().Set("Content-Type", "image/gif")
 		http.ServeFile(w, r, filepath.Join(c.dir, "screen-gifs", name))
 	}))

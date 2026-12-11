@@ -74,7 +74,7 @@ scripts/release-maxfork.sh v0.8.2-maxfork.6.0
 Только Bridge:
 
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X quasarbridge/internal/update.Version=v0.8.2-maxfork.6.0" -o quasar-bridge ./cmd/quasar-bridge
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X quasarbridge/internal/update.Version=v0.8.2-maxfork.6.1" -o quasar-bridge ./cmd/quasar-bridge
 ```
 
 Нужен Go 1.27 или новее.

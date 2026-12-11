@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +57,7 @@ func screenLiveFixture(t *testing.T, source string) (*screenControl, *screenSink
 	if err := os.WriteFile(filepath.Join(dir, screenBinaryFile), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c := &screenControl{dir: dir}
+	c := &screenControl{dir: dir, sdk: t.TempDir()}
 	c.liveInit()
 	cfg := screenDefaults()
 	cfg.Source = source
@@ -92,7 +93,11 @@ func TestScreenLiveMine(t *testing.T) {
 	if !strings.HasPrefix(link, screenMediaBase+"/screen-gif/live-") {
 		t.Fatalf("url = %q", link)
 	}
-	if _, err := os.Stat(filepath.Join(c.dir, screenGIFDir, filepath.Base(link))); err != nil {
+	m := screenVersioned.FindStringSubmatch(filepath.Base(link))
+	if m == nil {
+		t.Fatalf("url not versioned: %q", link)
+	}
+	if _, err := os.Stat(filepath.Join(c.dir, screenGIFDir, m[1]+".gif")); err != nil {
 		t.Fatal(err)
 	}
 	// Same minute, nothing changed: no new push.
@@ -230,20 +235,88 @@ func TestScreenLiveTwoNames(t *testing.T) {
 		c.liveStep(ctx, now.Add(time.Duration(i)*time.Minute))
 	}
 	draws := sink.draws(t)
-	seen := map[string]int{}
+	urls := map[string]bool{}
+	files := map[string]int{}
 	for i, d := range draws {
-		name := filepath.Base(screenFirst(d)["frontal_led_image"].(string))
-		if i > 0 && name == filepath.Base(screenFirst(draws[i-1])["frontal_led_image"].(string)) {
-			t.Fatalf("push %d reuses the name that is playing: %s", i, name)
+		u := screenFirst(d)["frontal_led_image"].(string)
+		// The SDK never fetches a URL again, so every push needs a URL of its own.
+		if urls[u] {
+			t.Fatalf("push %d reuses URL %s", i, u)
 		}
-		seen[name]++
+		urls[u] = true
+		m := screenVersioned.FindStringSubmatch(filepath.Base(u))
+		if m == nil {
+			t.Fatalf("push %d URL is not versioned: %s", i, u)
+		}
+		files[m[1]]++
 	}
-	if len(draws) != 5 || len(seen) != 2 || seen["live-0.gif"] == 0 || seen["live-1.gif"] == 0 {
-		t.Fatalf("names = %v", seen)
+	if len(draws) != 5 || len(files) != 2 || files["live-0"] == 0 || files["live-1"] == 0 {
+		t.Fatalf("files = %v", files)
 	}
 	left, _ := filepath.Glob(filepath.Join(c.dir, screenGIFDir, "*.gif"))
 	if len(left) != 2 {
 		t.Fatalf("files left: %v", left)
+	}
+}
+
+// Bridge removes its own old pictures from the SDK cache, keeps the last two
+// and never touches the pictures of Yandex or the fixed blank and dark ones.
+func TestScreenSDKCachePrune(t *testing.T) {
+	c, sink := screenLiveFixture(t, "mine")
+	cache := filepath.Join(c.sdk, screenGIFCache, "3.367.25")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefix := strings.ReplaceAll(screenMediaBase+"/screen-gif/", "/", ",")
+	for _, n := range []string{prefix + "live-0.gif", prefix + "live-1796937240400.gif", prefix + "blank.gif", prefix + "dark.gif",
+		"https:,,static-alice.s3.yandex.net,led-production,player,pause.gif"} {
+		if err := os.WriteFile(filepath.Join(cache, n), []byte("GIF89a"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	now := time.Now().Add(time.Hour).Truncate(time.Minute)
+	for i := range 4 {
+		c.liveStep(ctx, now.Add(time.Duration(i)*time.Minute))
+		// The SDK stores what it fetched under the URL.
+		draws := sink.draws(t)
+		u := screenFirst(draws[len(draws)-1])["frontal_led_image"].(string)
+		if err := os.WriteFile(filepath.Join(cache, strings.ReplaceAll(u, "/", ",")), []byte("GIF89a"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, _ := os.ReadDir(cache)
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	draws := sink.draws(t)
+	want := map[string]bool{prefix + "blank.gif": true, prefix + "dark.gif": true, "https:,,static-alice.s3.yandex.net,led-production,player,pause.gif": true}
+	for _, d := range draws[len(draws)-2:] {
+		want[strings.ReplaceAll(screenFirst(d)["frontal_led_image"].(string), "/", ",")] = true
+	}
+	if len(names) != len(want) {
+		t.Fatalf("cache = %v", names)
+	}
+	for _, n := range names {
+		if !want[n] {
+			t.Fatalf("cache kept %s: %v", n, names)
+		}
+	}
+}
+
+func TestScreenGIFHandlerVersioned(t *testing.T) {
+	c, _ := screenLiveFixture(t, "mine")
+	if err := os.MkdirAll(c.path(screenGIFDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.path(screenGIFDir), "live-0.gif"), []byte("GIF89a-live0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	c.gifHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/screen-gif/live-0.v1796948160123.gif", nil))
+	if rec.Code != 200 || rec.Body.String() != "GIF89a-live0" {
+		t.Fatalf("versioned fetch = %d %q", rec.Code, rec.Body.String())
 	}
 }
 

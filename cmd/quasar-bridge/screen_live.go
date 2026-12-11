@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,8 @@ type screenLive struct {
 	onScreen     bool // what led-painter was last told
 	quiet        screenQuiet
 	slot         map[string]int // last slot used per picture kind
+	stamp        int64          // version of the last picture URL
+	urls         []string       // the last picture URLs, kept in the SDK cache
 	activity     screenActivity
 	dark         bool      // our endless black picture is on the screen
 	sdk          screenSDK // what the SDK last said it plays on the screen
@@ -182,7 +185,7 @@ func (c *screenControl) liveStep(ctx context.Context, now time.Time) time.Time {
 	at := now.Add(screenLiveLead)
 	file, err := c.renderGIF(ctx, c.path(screenRulesFile), at, next.Add(screenLiveTail), "live")
 	if err == nil {
-		err = c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}, Endless: true})
+		err = c.sendFresh(file, true)
 	}
 	if err != nil {
 		c.liveError(err)
@@ -219,6 +222,68 @@ func (c *screenControl) liveError(err error) {
 
 func (c *screenControl) gifURL(file string) string {
 	return screenMediaBase + "/screen-gif/" + filepath.Base(file)
+}
+
+// The SDK keeps every picture in gif_cache under its URL and never fetches
+// a URL it has seen again, even when the cached file is gone ("Can't parse gif
+// animation"). So every rendered picture goes out under a URL of its own,
+// live-0.v<stamp>.gif, served from the file live-0.gif, and Bridge removes its
+// older pictures from gif_cache itself: the SDK never cleans it.
+var screenVersioned = regexp.MustCompile(`^(.+)\.v[0-9]+\.gif$`)
+
+const screenCacheKeep = 2 // the picture playing and the one before it
+
+// sendFresh pushes a rendered picture under a new URL and prunes the cache.
+func (c *screenControl) sendFresh(file string, endless bool) error {
+	c.live.mu.Lock()
+	stamp := time.Now().UnixMilli()
+	if stamp <= c.live.stamp {
+		stamp = c.live.stamp + 1
+	}
+	c.live.stamp = stamp
+	c.live.mu.Unlock()
+	url := fmt.Sprintf("%s/screen-gif/%s.v%d.gif", screenMediaBase, strings.TrimSuffix(filepath.Base(file), ".gif"), stamp)
+	if err := c.sendDraw(screenDrawRequest{URLs: []string{url}, Endless: endless}); err != nil {
+		return err
+	}
+	c.live.mu.Lock()
+	c.live.urls = append(c.live.urls, url)
+	if len(c.live.urls) > screenCacheKeep {
+		c.live.urls = c.live.urls[len(c.live.urls)-screenCacheKeep:]
+	}
+	keep := append([]string(nil), c.live.urls...)
+	c.live.mu.Unlock()
+	c.pruneSDKCache(keep)
+	return nil
+}
+
+// pruneSDKCache removes Bridge's own pictures from the SDK gif_cache, except
+// the fixed blank.gif and dark.gif and the URLs in keep. Pictures of Yandex
+// are never touched.
+func (c *screenControl) pruneSDKCache(keep []string) {
+	prefix := strings.ReplaceAll(screenMediaBase+"/screen-gif/", "/", ",")
+	kept := map[string]bool{}
+	for _, u := range keep {
+		kept[strings.ReplaceAll(u, "/", ",")] = true
+	}
+	files, _ := filepath.Glob(filepath.Join(c.sdk, screenGIFCache, "*", prefix+"*"))
+	removed := 0
+	for _, f := range files {
+		name := filepath.Base(f)
+		switch strings.TrimPrefix(name, prefix) {
+		case "blank.gif", "dark.gif":
+			continue
+		}
+		if kept[name] {
+			continue
+		}
+		if os.Remove(f) == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		slog.Debug("screen_cache_pruned", "removed", removed)
+	}
 }
 
 // renderGIF asks screen-painter for a GIF of the rules between at and until.
@@ -332,7 +397,7 @@ func (c *screenControl) showPreview(ctx context.Context, request screenPreview) 
 	if err != nil {
 		return err
 	}
-	if err := c.sendDraw(screenDrawRequest{URLs: []string{c.gifURL(file)}}); err != nil {
+	if err := c.sendFresh(file, false); err != nil {
 		return err
 	}
 	c.live.mu.Lock()
