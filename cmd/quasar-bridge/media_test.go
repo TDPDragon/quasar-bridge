@@ -72,7 +72,7 @@ func TestReadConfigMediaListen(t *testing.T) {
 		{`{"listen":"127.0.0.1:8443","media_listen":"localhost:8444"}`, true},
 		{`{"listen":"127.0.0.1:8443","media_listen":"[::1]:8444"}`, true},
 		{`{"listen":"127.0.0.1:8443","media_listen":"0.0.0.0:8444"}`, false},
-		{`{"listen":"127.0.0.1:8443","media_listen":"192.168.31.21:8444"}`, false},
+		{`{"listen":"127.0.0.1:8443","media_listen":"192.168.1.50:8444"}`, false},
 		{`{"listen":"127.0.0.1:8443","media_listen":"127.0.0.1"}`, false},
 		{`{"listen":"127.0.0.1:8443","media_listen":"127.0.0.1:8443"}`, false},
 		{`{"listen":"0.0.0.0:8443","media_listen":"127.0.0.1:8443"}`, false},

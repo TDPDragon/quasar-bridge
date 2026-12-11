@@ -1,18 +1,29 @@
 #!/usr/bin/env node
-// Снимки вкладок форка «Форк» и «Кольцо» для station-max/README.md.
+// Снимки вкладок форка «Форк», «Кольцо» и «Экран» для station-max/README.md.
 // Bridge работает на loopback с тестовыми настройками; led-painter вне колонки
-// не запускается, поэтому его состояние подставляет сценарий.
+// не запускается, поэтому его состояние подставляет сценарий. screen-painter
+// собирается из station-max/screen-painter, экран «Дракончик» лежит в fixtures/.
+// Ответ GitHub о релизах форка тоже подставной.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 
 const HOST = "127.0.0.1";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "../..");
+const UPDATE = {
+  repository: "https://github.com/TDPDragon/quasar-bridge", current: "v0.8.2-maxfork.6.0", newer: true, error: "", unsupported: "", rollback: "v0.8.2-maxfork.5",
+  checked_at: "2026-12-11T09:30:00Z",
+  latest: { tag: "v0.8.2-maxfork.6.1", url: "https://github.com/TDPDragon/quasar-bridge/releases",
+    notes: "- **Пример списка изменений.** Здесь панель показывает раздел версии из CHANGELOG.md.\n- **Откат.** Если новая версия не запустится за минуту, колонка вернёт прежнюю." },
+};
 
 async function unusedPort() {
   const probe = createServer();
@@ -57,6 +68,12 @@ async function capture(binary, output) {
     const speakerConfig = path.join(temp, "quasar.cfg");
     await writeFile(speakerConfig, JSON.stringify({ common: { deviceType: "yandexstation_2", softwareVersion: "1.2.3.4" } }));
     await writeFile(path.join(temp, "led.json"), JSON.stringify(RULES), { mode: 0o644 });
+    // «Экран»: screen-painter для этой машины, настройки и экран «Дракончик».
+    const built = spawnSync("go", ["build", "-o", path.join(temp, "screen-painter"), "."], { cwd: path.join(ROOT, "station-max/screen-painter"), stdio: "inherit" });
+    assert.equal(built.status, 0, "screen-painter did not build");
+    await mkdir(path.join(temp, "screen-library"));
+    await copyFile(path.join(HERE, "fixtures/screen.json"), path.join(temp, "screen.json"));
+    await copyFile(path.join(HERE, "fixtures/screen-dragon.json"), path.join(temp, "screen-library/dragon.json"));
     await writeFile(config, JSON.stringify({
       listen: `${HOST}:${bridgePort}`,
       upstream: `ws://${HOST}:9/uni.ws`,
@@ -76,7 +93,7 @@ async function capture(binary, output) {
         ],
       },
     }), { mode: 0o600 });
-    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, stdio: ["ignore", "inherit", "inherit"] });
+    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, QUASAR_SCREEN_DIR: temp } });
     await once(bridge, "spawn");
 
     const url = `http://${HOST}:${panelPort}/diagnostics/`;
@@ -102,6 +119,8 @@ async function capture(binary, output) {
       await route.fulfill({ response, json: data });
     });
 
+    await page.route("**/diagnostics/api/fork/update*", route => route.request().method() === "GET" ? route.fulfill({ json: UPDATE }) : route.continue());
+
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto(url + "#fork");
     await page.locator("#fork").waitFor();
@@ -110,7 +129,24 @@ async function capture(binary, output) {
     await delay(300);
     await page.setViewportSize({ width: 1280, height: 1080 });
     await page.screenshot({ path: path.join(output, "web-panel-fork.png"), animations: "disabled" });
-    await page.setViewportSize({ width: 1280, height: 1560 });
+    await page.locator("#fork-update-new").waitFor();
+    await page.locator("#fork-update").screenshot({ path: path.join(output, "web-panel-fork-update.png"), animations: "disabled" });
+
+    for (const scheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: 1280, height: 1960 });
+      await page.goto(url + "#screen");
+      await page.locator("#screen").waitFor();
+      await delay(2500);
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.screenshot({ path: path.join(output, scheme === "dark" ? "web-panel-screen-dark.png" : "web-panel-screen.png"), animations: "disabled" });
+    }
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.locator("#screen-form").screenshot({ path: path.join(output, "web-panel-screen-editor.png"), animations: "disabled" });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.locator("#screen-scenes").scrollIntoViewIfNeeded();
+    await page.locator("#screen-scenes").screenshot({ path: path.join(output, "web-panel-screen-scenes.png"), animations: "disabled" });
+    await page.setViewportSize({ width: 1280, height: 1120 });
 
     for (const scheme of ["dark", "light"]) {
       await page.emulateMedia({ colorScheme: scheme });
